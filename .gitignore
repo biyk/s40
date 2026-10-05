@@ -4,3 +4,11 @@
 # Runtime control file: if it exists, the cycle stops immediately after the current
 # game. A stale one left in the repo/working copy would silently make a launch do 0 rounds.
 data/steam_cycle.stop
+
+# Runtime logs and heartbeat state, rewritten continuously while a cycle runs -
+# keeping them tracked makes every status/diff noisy. The useful history lives in
+# working.md; the persistent memory files (queue/skip/done lists) stay tracked.
+data/steam_ui_once_log.txt
+data/steam_cycle_log.txt
+data/steam_cycle_forever_log.txt
+data/steam_cycle_state.json
