@@ -7,6 +7,9 @@
 #   .\run_ui.ps1 -InstallProbe   stop after install-dialog/appid discovery, then clean up
 #   .\run_ui.ps1 -RunSeconds 30  custom run time
 # Everything is printed live to this console AND saved to data\steam_ui_once_log.txt.
+# NOTE: SteamOnceUI.ps1 needs ADMINISTRATOR rights (clicks into the elevated "Windows Components"
+# dialog are dropped by Windows otherwise) - it silently re-launches itself elevated, so the live
+# output moves to that new console window; data\steam_ui_once_log.txt stays the source of truth.
 param(
   [int]$RunSeconds = 0,
   [int]$Rounds = 0,
@@ -16,6 +19,10 @@ param(
   [switch]$NavOnly,
   [switch]$InstallProbe,
   [switch]$ConfirmNow,
+  [switch]$FindInstall,
+  [switch]$StrayNow,
+  [switch]$FixStray,
+  [switch]$SkipPrereq,
   [switch]$SkipFilter,
   [switch]$Shot
 )
@@ -37,6 +44,10 @@ if($PSBoundParameters.ContainsKey('ShowColor')){  $splat['ShowColor']=$ShowColor
 if($NavOnly){        $splat['NavOnly']=$true }
 if($InstallProbe){   $splat['InstallProbe']=$true }
 if($ConfirmNow){     $splat['ConfirmNow']=$true }
+if($FindInstall){    $splat['FindInstall']=$true }
+if($StrayNow){       $splat['StrayNow']=$true }
+if($FixStray){       $splat['FixStray']=$true }
+if($SkipPrereq){     $splat['SkipPrereq']=$true }
 if($SkipFilter){     $splat['SkipFilter']=$true }
 if($Shot){           $splat['Shot']=$true }
 & $main @splat

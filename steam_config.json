@@ -24,6 +24,7 @@
     "install_button": { "x": 388, "y": 421 },
     "install_dialog": { "confirm_button": { "x": 890, "y": 631 } },
     "uninstall_dialog": { "title": [ "Удал", "Uninstall" ], "confirm_offset": [115, 180] },
+    "_component_dialogs_note": "Диалог Windows «Компоненты Windows» (класс NativeHWNDHost, процесс НЕ steam — вживую это Fondue и OptionalFeatures, оба ПОВЫШЕННОГО уровня целостности): игра по installscript.vdf просит .NET Framework / DirectX. Появляется ПРИ ЗАПУСКЕ (steam://run), окон может быть НЕСКОЛЬКО сразу (после закрытия первых всплывают следующие), и лежат они ПОД развёрнутым Steam. Жмём ссылку «Пропустить установку» — НЕ «Отмена» (отмена валит installscript, игра не стартует) и НЕ WM_CLOSE от общего гейта. skip_offset — смещение от левого верхнего угла окна до ссылки (окно фиксированного размера 672x487, откалибровано по data\\refs\\prereq_win.png). ВАЖНО: клики работают ТОЛЬКО из повышенного процесса — SteamOnceUI.ps1 сам перезапускается с правами администратора.",
     "_dialog_scan_rect_note": "Зона поиска СИНЕЙ кнопки диалога установки, ОТНОСИТЕЛЬНО окна Steam. Раньше было 220 по высоте (до y=660) и в неё не попадала кнопка «Принять» диалога EULA (y~784) - скрипт кликал по синим пикселям страницы под диалогом. Теперь 420 (до y=860).",
     "dialog_scan_rect": [650, 440, 620, 420],
     "_dialog_button_w_note": "Допустимая ширина СПЛОШНОГО синего прямоугольника (= кнопки). Поиск идёт снизу вверх по НЕПРЕРЫВНЫМ синим пробегам строки; тонкие синие строки текста, полная синяя рамка активного окна и серая кнопка отбрасываются.",
@@ -43,9 +44,11 @@
       "csv": "data\\foreign_windows.csv",
       "known_strays": [
         { "class": "#32770", "proc": "csrss", "seen": "2026-10-05 18:31, 100 Funny Cats", "what": "системный диалог «<game>.exe - Application Error» после краха игры; садится ровно поверх кнопки «УСТАНОВИТЬ» и съедает клики" },
-        { "class": "ApplicationFrameWindow", "proc": "ApplicationFrameHost", "seen": "2026-10-05 18:35", "what": "окно UWP «Параметры» на весь экран поверх Steam" }
+        { "class": "ApplicationFrameWindow", "proc": "ApplicationFrameHost", "seen": "2026-10-05 18:35", "what": "окно UWP «Параметры» на весь экран поверх Steam" },
+        { "class": "NativeHWNDHost", "proc": "Fondue / OptionalFeatures", "seen": "2026-10-05 21:03, 100% Orange Juice - Demo", "what": "«Компоненты Windows» — игра просит .NET Framework 3.5; их НЕ закрывать WM_CLOSE (это «Отмена»), надо жать «Пропустить установку» — см. ui.component_dialogs" }
       ]
     },
+    "component_dialogs": { "class": "NativeHWNDHost", "title_like": "Windows", "skip_offset": [159, 305], "rounds": 6 },
     "shared_appids": [ 228980 ],
     "max_pass_attempts": 3,
     "rounds": 50,

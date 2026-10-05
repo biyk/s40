@@ -25,6 +25,7 @@
     -InstallProbe    Stop after STEP 5 appid discovery, uninstall to clean up (bounded test).
     -ConfirmNow      Locate + click the blue dialog button right now (calibration helper).
     -FindInstall     Print where the cycle would click «УСТАНОВИТЬ» on the game page (NO click).
+    -SkipPrereq      Click «Пропустить установку» in every «Компоненты Windows» dialog right now.
     -Capture <phase> Save reference for a visual phase.
     -TestPhase <p>   Evaluate one phase detector and print result.
     -ShowColor X Y   Print pixel color at coords.
@@ -42,11 +43,40 @@ param(
   [switch]$ConfirmNow,
   [switch]$FindInstall,
   [switch]$StrayNow,
+  [switch]$SkipPrereq,
+  [switch]$AlreadyElevated,
   [switch]$FixStray,
   [switch]$SkipFilter,
   [int]$Rounds = 0
 )
 $ErrorActionPreference = 'Stop'
+# ---------- ТРЕБОВАНИЕ ПОВЫШЕНИЯ (без него системные диалоги некликабельны) ----------
+# Диалог «Компоненты Windows» (игра просит .NET/DirectX при ЗАПУСКЕ) показывает системный процесс
+# Fondue с уровнем целостности High. Windows на уровне ОС ОТБРАСЫВАЕТ синтетический ввод
+# (SetCursorPos+mouse_event/SendInput) из процесса Medium IL в окно High IL: клик по ссылке
+# «Пропустить установку» не доходит, диалог висит и круг останавливается. То же касается любых
+# elevated-окон (диалоги csrss о крахе игры). Поэтому цикл молча пересобирает себя с правами
+# администратора (ConsentPromptBehaviorAdmin=0 -> запроса не будет), а старый процесс ждёт ребёнка
+# и отдаёт его код возврата. -AlreadyElevated - защита от зацикливания, если повышение не вышло.
+$idCur=[Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin=(New-Object Security.Principal.WindowsPrincipal($idCur)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if(-not $AlreadyElevated -and -not $isAdmin){
+  Write-Host 'Steam40k: я не администратор -> перезапускаю себя повышенно (без UAC-запроса) - иначе клики по системным диалогам не дойдут.'
+  $elArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-AlreadyElevated')
+  foreach($k in $PSBoundParameters.Keys){
+    if($k -eq 'AlreadyElevated'){ continue }
+    $v=$PSBoundParameters[$k]
+    if($v -is [switch]){ if($v.IsPresent){ $elArgs+=('-'+$k) } }
+    else { $val=[string]$v; if($val -match '\s'){ $val='"'+$val+'"' }; $elArgs+=('-'+$k); $elArgs+=$val }
+  }
+  try{
+    $pr=Start-Process powershell -Verb RunAs -Wait -PassThru -WorkingDirectory $PSScriptRoot -ArgumentList $elArgs
+    if($pr){ exit $pr.ExitCode } else { exit 1 }
+  }catch{
+    Write-Host ('ПОВЫШЕНИЕ НЕ УДАЛОСЬ: '+$_.Exception.Message+' - продолжаю без прав администратора, но «Пропустить установку» в окне «Компоненты Windows» нажать не получится.')
+  }
+}
+$elevState=if($isAdmin){'ПОВЫШЕННЫЙ (администратор)'}else{'БЕЗ ПРАВ АДМИНИСТРАТОРА - системные диалоги не кликнутся'}
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -89,6 +119,16 @@ if($ui.stray_windows){
 }
 $allowProc=@($allowProc | ForEach-Object { ([string]$_).ToLower() })
 $foreignCsv=Join-Path $PSScriptRoot $foreignCsvPath
+# Диалог Windows «Компоненты Windows» (игра по installscript.vdf просит .NET/DirectX при ЗАПУСКЕ):
+# ищем по классу + подстроке заголовка, кликаем ссылку «Пропустить установку» со смещением от угла окна.
+$compClass='NativeHWNDHost'; $compTitle='Windows'; $compSkipX=159; $compSkipY=305; $compRounds=6
+if($ui.component_dialogs){
+  $cd=$ui.component_dialogs
+  if($cd.class){ $compClass=[string]$cd.class }
+  if($null -ne $cd.title_like){ $compTitle=[string]$cd.title_like }
+  $so=@($cd.skip_offset); if($so.Count -ge 2){ $compSkipX=[int]$so[0]; $compSkipY=[int]$so[1] }
+  if($cd.rounds){ $compRounds=[int]$cd.rounds }
+}
 $maxPasses = if ($ui.max_pass_attempts) { [int]$ui.max_pass_attempts } else { 3 }
 # Rounds: one round = one game (install -> run -> delete). After a round the game has playtime, so
 # it drops out of the «Незапущенные» filter and the NEXT round naturally picks the next game.
@@ -96,7 +136,7 @@ $maxRounds   = if ($Rounds -gt 0) { $Rounds } elseif ($ui.rounds) { [int]$ui.rou
 $roundPause  = if ($ui.round_pause_sec) { [int]$ui.round_pause_sec } else { 5 }
 $stopFile    = if ($cfg.eternal -and $cfg.eternal.stop_file) { [string]$cfg.eternal.stop_file } else { '' }
 # Calibration/probe modes are single-shot by design - never run them 50 times.
-if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow -or $FindInstall) { $maxRounds = 1 }
+if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow -or $FindInstall -or $SkipPrereq) { $maxRounds = 1 }
 
 $logFile = Join-Path $PSScriptRoot 'data\steam_ui_once_log.txt'
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
@@ -104,6 +144,7 @@ New-Item -ItemType Directory -Force $shotsDir | Out-Null
 New-Item -ItemType Directory -Force $refsDir  | Out-Null
 
 function Log($m){ $l=((Get-Date -Format 'yyyy-MM-dd HH:mm:ss')+'  '+$m); Add-Content $logFile $l -Encoding UTF8; Write-Host $l }
+Log ('=== запуск: процесс '+$elevState+' (нужен High IL для кликов по окнам «Компоненты Windows»/Fondue) ===')
 # Русские описания фаз для сообщений "жду/дождался"
 $phaseRu = @{ library_open='открыта БИБЛИОТЕКА'; never_filter='включён фильтр «Незапущенные»'; game_page='загрузилась страница игры' }
 
@@ -414,6 +455,9 @@ function Wait-ForeignGone($hwnd){
 }
 # Возвращает $true, когда после всех попыток чужих окон не осталось.
 function Close-StrayWindows([string]$where){
+  # Сначала ОБРАБОТАННЫЕ диалоги, у которых есть своя кнопка: «Компоненты Windows» надо закрывать
+  # кликом «Пропустить установку», а не WM_CLOSE/Enter/Esc (отмена валит installscript и игра не стартует).
+  Skip-ComponentDialogs $where | Out-Null
   $f=@(Get-ForeignWindows | Where-Object { $null -ne $_.hwnd })
   if($f.Count -eq 0){ return $true }
   Log ('  ЧУЖИЕ ОКНА ('+$where+'): найдено '+$f.Count+' - это форс-мажор, закрываю и записываю в '+$foreignCsv)
@@ -432,6 +476,57 @@ function Close-StrayWindows([string]$where){
     else { Log ('  НЕ ЗАКРЫЛОСЬ: hwnd='+$w.hwnd+' '+$w.class+' «'+$w.title+'» proc='+$w.proc+' - окно надо разобрать руками'); Record-Foreign $w 'stuck' }
   }
   return (@(Get-ForeignWindows | Where-Object { $null -ne $_.hwnd }).Count -eq 0)
+}
+# ---------- ДИАЛОГИ «КОМПОНЕНТЫ WINDOWS» (запрос .NET/DirectX при ЗАПУСКЕ игры) ----------
+# Steam по installscript.vdf требует компонент -> Windows рисует СВОЁ окно «Компоненты Windows»
+# (класс NativeHWNDHost, процесс НЕ из каталога Steam, поэтому гейт чужих окон его не трогает как
+# свой). Таких окон бывает НЕСКОЛЬКО сразу (по одному на компонент) и лежат они ПОД развёрнутым
+# Steam. В окне две ссылки и кнопка «Отмена»: нужна ИМЕННО «Пропустить установку» - отмена или
+# WM_CLOSE валят installscript, игра не запускается и круг виснет. Синюю кнопку тут искать нельзя
+# (фон диалога белый, ссылки синие текстом) - бьём по смещению от угла окна фикс. размера 672x487.
+function Get-ComponentDialogs{
+  $res=@()
+  foreach($h in [NAT]::Tops()){
+    if([NAT]::Cls($h) -ne $compClass){ continue }
+    $t=([NAT]::Txt($h)).Trim()
+    if($t.Length -eq 0){ continue }
+    if($compTitle -and $t.IndexOf($compTitle,[StringComparison]::OrdinalIgnoreCase) -lt 0){ continue }
+    if([NAT]::Cloaked($h)){ continue }
+    $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$r)
+    if($r.left -lt 0){ continue }                       # свёрнуто - кликать некуда
+    $pid_=[NAT]::Pid($h); $pn='(exited)'
+    try{ $pn=(Get-Process -Id $pid_ -ErrorAction Stop).ProcessName }catch{}
+    $res+=,@{ hwnd=$h; pid=$pid_; proc=$pn; class=$compClass; title=$t; rect=(($r.left,$r.top,$r.right,$r.bottom) -join ','); left=$r.left; top=$r.top }
+  }
+  return $res
+}
+# Возвращает $true, когда после всех проходов таких окон не осталось. Каждый проход заново
+# перечисляет окна: следующее может появиться только после закрытия текущего.
+function Skip-ComponentDialogs([string]$where){
+  for($i=1;$i -le $compRounds;$i++){
+    $d=@(Get-ComponentDialogs)
+    if($d.Count -eq 0){ return $true }
+    Log ('  КОМПОНЕНТЫ WINDOWS ('+$where+'): окон '+$d.Count+' — жму «Пропустить установку» (проход '+$i+')')
+    try{ $p=Shot 'PREREQ'; Log ('  скриншот экрана с диалогами: '+$p) }catch{}
+    $acted=$false
+    foreach($w in $d){
+      if(-not [NAT]::IsWindow($w.hwnd)){ continue }
+      Record-Foreign $w 'skip_prompt'
+      Log ('  окно: class='+$w.class+' proc='+$w.proc+' (pid='+$w.pid+') rect='+$w.rect+' title='+$w.title)
+      if(-not (Ensure-OnTop $w.hwnd $w.title)){ Log '  диалог НЕ вышел на передний план — клик был бы потерян'; continue }
+      $cx=$w.left+$compSkipX; $cy=$w.top+$compSkipY
+      [NAT]::Click($cx,$cy); $acted=$true
+      Log ('  действие: клик «Пропустить установку» @'+$cx+','+$cy)
+      if(-not (Wait-ForeignGone $w.hwnd)){ [NAT]::TapKey(0x09); [NAT]::TapKey(0x0D); Wait-ForeignGone $w.hwnd | Out-Null }
+      if([NAT]::IsWindow($w.hwnd)){
+        $hint=if(-not $isAdmin){' — ЦИКЛ БЕЗ ПРАВ АДМИНИСТРАТОРА: Windows режет клик по elevated-окну Fondue'}else{''}
+        Log ('  окно НЕ закрылось — повторю в следующем проходе'+$hint); Record-Foreign $w 'skip_stuck'
+      }
+      else { Log '  ПРОПУЩЕНО: диалог закрылся'; Record-Foreign $w 'skipped' }
+    }
+    if(-not $acted){ Start-Sleep -Milliseconds 500 }
+  }
+  return (@(Get-ComponentDialogs).Count -eq 0)
 }
 # The library view can close BY ITSELF (Steam jumps to HOME after updates/notifications or when
 # a stray click lands elsewhere) - a STEP2 pass does not guarantee STEP3/4 still see the library.
@@ -527,6 +622,13 @@ if ($StrayNow) {
   foreach($w in $f){ Log ('  hwnd='+$w.hwnd+' class='+$w.class+' proc='+$w.proc+' (pid='+$w.pid+') rect='+$w.rect+' title='+$w.title) }
   if($f.Count -eq 0){ Log 'экран чист: легальные окна (Steam/IDE/оболочка), можно запускать цикл' }
   if($FixStray){ Close-StrayWindows 'ручной режим -StrayNow -FixStray' | Out-Null }
+  return
+}
+if ($SkipPrereq) {
+  # ручная проверка/обработка диалогов «Компоненты Windows» ТЕМ ЖЕ кодом, которым пользуется цикл:
+  #   powershell -File SteamOnceUI.ps1 -SkipPrereq
+  $r=Skip-ComponentDialogs 'ручной режим -SkipPrereq'
+  Log ('=== -SkipPrereq ГОТОВО: диалогов «Компоненты Windows» не осталось = '+$r+' ===')
   return
 }
 if ($ConfirmNow) {
@@ -680,13 +782,29 @@ function Run-Pass{
   Log ('STEP7: действие: ЗАПУСКАЮ игру appid='+$appid+' (steam://run)')
   Invoke-SteamUri ("steam://run/"+$appid)
   Log ('STEP7: жду: появления процесса игры — это подтверждение запуска (до '+$LaunchSettle+' с)...')
-  $launched=$false; $dl=(Get-Date).AddSeconds($LaunchSettle)
-  while((Get-Date) -lt $dl){ if(@(Get-GameProc $appid).Count -gt 0){ $launched=$true; break }; Start-Sleep -Milliseconds 300 }
-  if(-not $launched){ throw ('STEP7: запуск НЕ подтвержден для appid='+$appid+' — процесс игры так и не появился за '+$LaunchSettle+' с; НЕ удаляю') }
+  $launched=$false; $dl=(Get-Date).AddSeconds($LaunchSettle); $nextPrereq=(Get-Date)
+  while((Get-Date) -lt $dl){
+    if(@(Get-GameProc $appid).Count -gt 0){ $launched=$true; break }
+    # Игра может попросить компонент Windows: диалог модальный и процесс игры НЕ появится, пока
+    # не нажато «Пропустить установку» - поэтому проверяем прямо здесь, а не только на границе круга
+    if((Get-Date) -ge $nextPrereq){ Skip-ComponentDialogs ('STEP7: запуск appid='+$appid) | Out-Null; $nextPrereq=(Get-Date).AddSeconds(3) }
+    Start-Sleep -Milliseconds 300
+  }
+  if(-not $launched){
+    Close-StrayWindows ('STEP7: запуск appid='+$appid+' не подтверждён') | Out-Null
+    $dl2=(Get-Date).AddSeconds(20)
+    while((Get-Date) -lt $dl2){ if(@(Get-GameProc $appid).Count -gt 0){ $launched=$true; break }; Start-Sleep -Milliseconds 500 }
+  }
+  if(-not $launched){ throw ('STEP7: запуск НЕ подтвержден для appid='+$appid+' — процесс игры так и не появился за '+$LaunchSettle+' с (после этого ещё 20 с после чистки окон); НЕ удаляю') }
   Log 'STEP7 OK: запуск подтвержден — процесс игры появился'
   Log ('STEP7: жду: игра погоняет запущенной '+$RunSeconds+' с...')
-  $waited=0
-  while($waited -lt $RunSeconds){ if(@(Get-GameProc $appid).Count -eq 0){ Log ('STEP7: игра закрылась сама через '+$waited+' с (краш ПОСЛЕ подтвержденного запуска — допустимо)'); break }; Start-Sleep -Seconds $PollSec; $waited+=$PollSec }
+  $waited=0; $nextPrereq=(Get-Date)
+  while($waited -lt $RunSeconds){
+    if(@(Get-GameProc $appid).Count -eq 0){ Log ('STEP7: игра закрылась сама через '+$waited+' с (краш ПОСЛЕ подтвержденного запуска — допустимо)'); break }
+    # второй и последующие компоненты могут попроситься уже ПОСЛЕ старта игры
+    if((Get-Date) -ge $nextPrereq){ Skip-ComponentDialogs ('STEP7: игра appid='+$appid+' запущена') | Out-Null; $nextPrereq=(Get-Date).AddSeconds(5) }
+    Start-Sleep -Seconds $PollSec; $waited+=$PollSec
+  }
   Log 'STEP7: действие: закрываю игру (убиваю процесс)'
   foreach($p in @(Get-GameProc $appid)){ Log ('  действие: убиваю PID='+$p.Id); try{ Stop-Process -Id $p.Id -Force }catch{} }
   Start-Sleep -Seconds 3
