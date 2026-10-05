@@ -44,6 +44,19 @@
 6. **Ошибку загрузки ловить по `logs/content_log.txt`** — сигнатуры: `Failed building depot dependency`,
    `Invalid content configuration`, `update canceled`, `is not downloadable`, `Disk write failure`,
    `failed consistency check`. Пример навсегда-сломанной игры: `**` (appid 3609170, Service Closure).
+7. **Посторонние окна съедают клики.** Крахнувшая игра оставляет системный диалог
+   `«<game>.exe - Ошибка приложения»` (класс `#32770`, владелец — `csrss.exe`, НЕ дочернее окно
+   игры); он висит на экране, держит передний план и клик по «УСТАНОВИТЬ»/«Удалить» в него и уходит.
+   Правило оператора: легальны только Steam (его окна/диалоги/оверлеи = процессы из `steam_root`),
+   IDE/консоль оператора и оболочка Windows; всё остальное — форс-мажор: перед каждым кругом,
+   перед кликом «УСТАНОВИТЬ» и после убийства игры закрывать (`WM_CLOSE` → `Enter` → `Esc`),
+   писать в `data/foreign_windows.csv` и делать скрин `*STRAY.png`; не закрылось — остановка.
+   Код: `Get-ForeignWindows`/`Close-StrayWindows` в `SteamOnceUI.ps1`, настройки в
+   `steam_config.json → ui.stray_windows`, ручная проверка `SteamOnceUI.ps1 -StrayNow [-FixStray]`
+   или `stray_win.ps1 [-Do]`. Технические грабли того же кода: `return ,$arr` на пустом массиве
+   выдаёт ОДИН фантомный элемент с пустыми полями, `$int + ','` — ошибка приведения типов
+   (нужен `-join`), а свёрнутые меню «Пуск»/уведомления остаются `IsWindowVisible=true` —
+   их отсекает только `DwmGetWindowAttribute(DWMWA_CLOAKED)`.
 
 ## Файлы проекта
 
@@ -58,6 +71,9 @@
   (appid+name). Правки без переписывания кода.
 - `steam_skip_list.csv` — **память проблемных игр** (appid,name,reason,first_seen,times_seen).
   Скрипт читает её и пропускает записанные appid; новые ошибки загрузки дописывает сам.
+- `data/foreign_windows.csv` — **журнал чужих окон** (ts,round,appid,class,title,proc,pid,hwnd,action):
+  что за окно поймал гейт, удалось ли закрыть. Опознанные типы окон описаны в
+  `steam_config.json → ui.stray_windows.known_strays`.
 - Утилиты: `list_installed.ps1` (что установлено + StateFlags), `cap.ps1` (скриншот + список окон),
   `confirm_dialog.ps1` (подтвердить диалог Steam), `do.ps1`/`clickonly.ps1`/`rclick.ps1`/`key.ps1`
   (клики/клавиши/скрин), `killcycle.ps1` (остановить фоновый SteamCycle), `res.ps1` (разрешение экрана).

@@ -39,6 +39,8 @@ param(
   [switch]$NavOnly,
   [switch]$InstallProbe,
   [switch]$ConfirmNow,
+  [switch]$StrayNow,
+  [switch]$FixStray,
   [switch]$SkipFilter,
   [int]$Rounds = 0
 )
@@ -92,7 +94,7 @@ $maxRounds   = if ($Rounds -gt 0) { $Rounds } elseif ($ui.rounds) { [int]$ui.rou
 $roundPause  = if ($ui.round_pause_sec) { [int]$ui.round_pause_sec } else { 5 }
 $stopFile    = if ($cfg.eternal -and $cfg.eternal.stop_file) { [string]$cfg.eternal.stop_file } else { '' }
 # Calibration/probe modes are single-shot by design - never run them 50 times.
-if ($NavOnly -or $InstallProbe -or $ConfirmNow) { $maxRounds = 1 }
+if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow) { $maxRounds = 1 }
 
 $logFile = Join-Path $PSScriptRoot 'data\steam_ui_once_log.txt'
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
@@ -407,9 +409,13 @@ function Get-ForeignWindows{
     try{ $pn=(Get-Process -Id $pid_ -ErrorAction Stop).ProcessName }catch{}
     if($allowProc -contains $pn.ToLower()){ continue }
     $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$r)
-    $res+=,@{ hwnd=$h; pid=$pid_; proc=$pn; class=$cls; title=$t; rect=($r.left+','+$r.top+','+$r.right+','+$r.bottom) }
+    $res+=,@{ hwnd=$h; pid=$pid_; proc=$pn; class=$cls; title=$t; rect=(($r.left,$r.top,$r.right,$r.bottom) -join ',') }
   }
-  return ,$res
+  # ВАЖНО: НЕ пишем «return ,$res», как это делают для одного элемента. Когда $res пуст,
+  # «,@res» — это массив, внутри которого ЛЕЖИТ пустой массив, и он выдаётся в вывод как один
+  # элемент: вызывающая сторона получала Count=1 с полностью пустыми полями и умирала на
+  # PostMessage($null). Просто возвращаем коллекцию, а вызывающие оборачивают в @().
+  return $res
 }
 function Record-Foreign($w,[string]$action){
   try{
@@ -425,7 +431,7 @@ function Wait-ForeignGone($hwnd){
 }
 # Возвращает $true, когда после всех попыток чужих окон не осталось.
 function Close-StrayWindows([string]$where){
-  $f=@(Get-ForeignWindows)
+  $f=@(Get-ForeignWindows | Where-Object { $null -ne $_.hwnd })
   if($f.Count -eq 0){ return $true }
   Log ('  ЧУЖИЕ ОКНА ('+$where+'): найдено '+$f.Count+' - это форс-мажор, закрываю и записываю в '+$foreignCsv)
   try{ $p=Shot 'STRAY'; Log ('  скриншот экрана с чужими окнами: '+$p) }catch{}
@@ -442,7 +448,7 @@ function Close-StrayWindows([string]$where){
     if($gone){ Log ('  ЗАКРЫТО: '+$w.class+' «'+$w.title+'»'); Record-Foreign $w 'closed' }
     else { Log ('  НЕ ЗАКРЫЛОСЬ: hwnd='+$w.hwnd+' '+$w.class+' «'+$w.title+'» proc='+$w.proc+' - окно надо разобрать руками'); Record-Foreign $w 'stuck' }
   }
-  return (@(Get-ForeignWindows).Count -eq 0)
+  return (@(Get-ForeignWindows | Where-Object { $null -ne $_.hwnd }).Count -eq 0)
 }
 # The library view can close BY ITSELF (Steam jumps to HOME after updates/notifications or when
 # a stray click lands elsewhere) - a STEP2 pass does not guarantee STEP3/4 still see the library.
@@ -529,6 +535,17 @@ function Restart-Steam{
 # ---------- calibration / inspect modes ----------
 if ($ShowColor) { $sp = $ShowColor -split '[x, ]'; $c = Get-ColorAt ([int]$sp[0]) ([int]$sp[1]); Log ('цвет в {0},{1} = {2}  rgb={3},{4},{5}' -f $sp[0],$sp[1],$c.hex,$c.r,$c.g,$c.b); return }
 if ($TestPhase) { Ensure-SteamWindow | Out-Null; Start-Sleep -Milliseconds 800; $r = Test-Phase $TestPhase; Log ('ПРОВЕРКА ФАЗЫ ' + $TestPhase + ' ok=' + $r.ok + ' :: ' + $r.detail); return }
+if ($StrayNow) {
+  # диагностика гейта по окнам ТЕМ ЖЕ кодом, которым пользуется цикл:
+  #   powershell -File SteamOnceUI.ps1 -StrayNow          -> только показать чужие окна
+  #   powershell -File SteamOnceUI.ps1 -StrayNow -FixStray -> показать и закрыть
+  $f=@(Get-ForeignWindows)
+  Log ('чужих окон: '+$f.Count)
+  foreach($w in $f){ Log ('  hwnd='+$w.hwnd+' class='+$w.class+' proc='+$w.proc+' (pid='+$w.pid+') rect='+$w.rect+' title='+$w.title) }
+  if($f.Count -eq 0){ Log 'экран чист: легальные окна (Steam/IDE/оболочка), можно запускать цикл' }
+  if($FixStray){ Close-StrayWindows 'ручной режим -StrayNow -FixStray' | Out-Null }
+  return
+}
 if ($ConfirmNow) {
   Log 'режим ПОДТВЕРДИТЬ: ищу синюю кнопку открытого диалога...'
   Ensure-SteamWindow | Out-Null
