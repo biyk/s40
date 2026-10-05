@@ -72,6 +72,19 @@ $inX =[int]$ui.install_button.x;$inY=[int]$ui.install_button.y
 $sharedIds=@($ui.shared_appids)
 $drect=@($ui.dialog_scan_rect); $drX=[int]$drect[0];$drY=[int]$drect[1];$drW=[int]$drect[2];$drH=[int]$drect[3]
 $bwt=@($ui.dialog_button_w); $btnWmin=if($bwt.Count -ge 2){[int]$bwt[0]}else{60}; $btnWmax=if($bwt.Count -ge 2){[int]$bwt[1]}else{300}
+# Gate for FOREIGN (stray) windows - see Close-StrayWindows. Everything that is not Steam,
+# not the IDE/console the operator watches and not the Windows shell gets closed.
+$allowProc=@('steam','steamwebhelper','gameoverlayui','phpstorm','phpstorm64','idea64','webstorm64','explorer','conhost','openconsole','windowsterminal','windowsconsolehost','powershell','pwsh','cmd')
+$allowClass=@('Progman','WorkerW','Shell_TrayWnd','XamlExplorerHostIslandWindow','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland','Windows.UI.Core.CoreWindow','CiceroUIWndFrame','Default IME','MSCTFIME UI')
+$strayWaitSec=5; $foreignCsvPath='data\foreign_windows.csv'
+if($ui.stray_windows){
+  if(@($ui.stray_windows.allow_processes).Count -gt 0){ $allowProc=@($ui.stray_windows.allow_processes) }
+  if(@($ui.stray_windows.allow_classes).Count -gt 0){ $allowClass=@($ui.stray_windows.allow_classes) }
+  if($ui.stray_windows.close_wait_sec){ $strayWaitSec=[int]$ui.stray_windows.close_wait_sec }
+  if($ui.stray_windows.csv){ $foreignCsvPath=[string]$ui.stray_windows.csv }
+}
+$allowProc=@($allowProc | ForEach-Object { ([string]$_).ToLower() })
+$foreignCsv=Join-Path $PSScriptRoot $foreignCsvPath
 $maxPasses = if ($ui.max_pass_attempts) { [int]$ui.max_pass_attempts } else { 3 }
 # Rounds: one round = one game (install -> run -> delete). After a round the game has playtime, so
 # it drops out of the «Незапущенные» filter and the NEXT round naturally picks the next game.
@@ -262,16 +275,20 @@ function Wait-Phase([string]$name){
 
 # ---------- window/steam helpers ----------
 Add-Type @"
-using System;using System.Text;using System.Runtime.InteropServices;
+using System;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
 public class NAT{
  [StructLayout(LayoutKind.Sequential)] public struct RECT{ public int left,top,right,bottom; }
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int n);
  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
+ [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,int attr,out int val,int size);
  [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte sc,uint fl,IntPtr e);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr e);
@@ -284,6 +301,13 @@ public class NAT{
  static string[] want; static IntPtr found;
  public static IntPtr Find(string[] subs){ want=subs; found=IntPtr.Zero; EnumWindows((h,l)=>{ if(IsWindowVisible(h)){ int n=GetWindowTextLength(h); if(n>0){ var sb=new StringBuilder(n+1); GetWindowText(h,sb,sb.Capacity); string t=sb.ToString(); foreach(string s in want){ if(t.IndexOf(s,StringComparison.OrdinalIgnoreCase)>=0){ found=h; return false; } } } } return true; }, IntPtr.Zero); return found; }
  public static void TapKey(byte vk){ keybd_event(vk,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(50); keybd_event(vk,0,2,IntPtr.Zero); }
+ public static string Txt(IntPtr h){ var s=new StringBuilder(1024); GetWindowText(h,s,s.Capacity); return s.ToString(); }
+ public static string Cls(IntPtr h){ var s=new StringBuilder(512); GetClassName(h,s,s.Capacity); return s.ToString(); }
+ public static uint Pid(IntPtr h){ uint p; GetWindowThreadProcessId(h,out p); return p; }
+ // DWMWA_CLOAKED=14: UWP/shell islands (Start menu, hidden app windows) stay IsWindowVisible=true
+ // but are not actually on screen - they must never be treated as stray windows.
+ public static bool Cloaked(IntPtr h){ int v; try{ return DwmGetWindowAttribute(h,14,out v,4)==0 && v!=0; }catch{ return false; } }
+ public static List<IntPtr> Tops(){ var list=new List<IntPtr>(); EnumWindows((h,l)=>{ if(IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero); return list; }
  public static void Click(int x,int y){ SetCursorPos(x,y); System.Threading.Thread.Sleep(200); mouse_event(0x2,0,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(0x4,0,0,0,IntPtr.Zero); }
  // Steal foreground even from another app's thread (Windows foreground-lock workaround).
  public static bool ForceForeground(IntPtr h){
@@ -355,6 +379,70 @@ function Ensure-OnTop($hwnd,[string]$what){
   }
   Log ('  ВНИМАНИЕ: окно «'+$what+'» НЕ стало передним — пиксели в его rect могут быть от другого окна')
   return $false
+}
+# ---------- FOREIGN (STRAY) WINDOW GATE ----------
+# ПРАВИЛО ОПЕРАТОРА: пока идёт цикл, на экране легальны ТОЛЬКО Steam (главное окно, его
+# CEF-оверлеи и отдельные диалоги - всё это процессы из каталога Steam), IDE/консоль, с которой
+# оператор смотрит лог, и оболочка Windows (рабочий стол/трей). Всё остальное - форс-мажор.
+# Живой пример: игра крашится и csrss.exe рисует системный диалог «<game>.exe - Application
+# Error» (класс #32770) ровно поверх кнопки «УСТАНОВИТЬ» - наши клики уходят в него, установка
+# так и не начинается и круг виснет. Поэтому чужие окна находятся, скриншотятся, заводятся на
+# каждый случай строку в data\foreign_windows.csv и закрываются (WM_CLOSE -> Enter -> Esc).
+function Get-ForeignWindows{
+  $res=@()
+  # любое окно процесса из каталога Steam легально (главное окно, steamwebhelper, диалоги, оверлей)
+  $steamPids=@()
+  foreach($p in (Get-Process -ErrorAction SilentlyContinue)){
+    try{ if($p.Path -and $p.Path.StartsWith($steamRoot,[StringComparison]::OrdinalIgnoreCase)){ $steamPids+=$p.Id } }catch{}
+  }
+  foreach($h in [NAT]::Tops()){
+    $cls=[NAT]::Cls($h)
+    if($allowClass -contains $cls){ continue }
+    $t=([NAT]::Txt($h)).Trim()
+    if($t.Length -eq 0){ continue }          # безымянные служебные окна не идентифицируем и не трогаем
+    if([NAT]::Cloaked($h)){ continue }       # спрятанные UWP-островки (меню Пуск, уведомления)
+    $pid_=[NAT]::Pid($h)
+    if($steamPids -contains $pid_){ continue }
+    $pn='(exited)'
+    try{ $pn=(Get-Process -Id $pid_ -ErrorAction Stop).ProcessName }catch{}
+    if($allowProc -contains $pn.ToLower()){ continue }
+    $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$r)
+    $res+=,@{ hwnd=$h; pid=$pid_; proc=$pn; class=$cls; title=$t; rect=($r.left+','+$r.top+','+$r.right+','+$r.bottom) }
+  }
+  return ,$res
+}
+function Record-Foreign($w,[string]$action){
+  try{
+    if(-not (Test-Path $foreignCsv)){ Add-Content $foreignCsv 'ts,round,appid,class,title,proc,pid,hwnd,action' -Encoding UTF8 }
+    $f=@((Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$script:Round,$script:PassAppid,$w.class,$w.title,$w.proc,$w.pid,$w.hwnd,$action)
+    Add-Content $foreignCsv ((($f | ForEach-Object { '"'+([string]$_ -replace '"','""')+'"' }) -join ',')) -Encoding UTF8
+  }catch{}
+}
+function Wait-ForeignGone($hwnd){
+  $dl=(Get-Date).AddSeconds($strayWaitSec)
+  while((Get-Date) -lt $dl){ if(-not [NAT]::IsWindow($hwnd)){ return $true }; Start-Sleep -Milliseconds 300 }
+  return (-not [NAT]::IsWindow($hwnd))
+}
+# Возвращает $true, когда после всех попыток чужих окон не осталось.
+function Close-StrayWindows([string]$where){
+  $f=@(Get-ForeignWindows)
+  if($f.Count -eq 0){ return $true }
+  Log ('  ЧУЖИЕ ОКНА ('+$where+'): найдено '+$f.Count+' - это форс-мажор, закрываю и записываю в '+$foreignCsv)
+  try{ $p=Shot 'STRAY'; Log ('  скриншот экрана с чужими окнами: '+$p) }catch{}
+  foreach($w in $f){
+    Log ('  чужое окно: class='+$w.class+' proc='+$w.proc+' (pid='+$w.pid+') rect='+$w.rect+' title='+$w.title)
+    Record-Foreign $w 'seen'
+    [void][NAT]::PostMessage($w.hwnd,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)   # WM_CLOSE
+    $gone=Wait-ForeignGone $w.hwnd
+    if(-not $gone){   # системные диалоги отказов (csrss/#32770) иногда игнорируют WM_CLOSE -> жмём Enter (OK)
+      [NAT]::TapKey(0x12); [void][NAT]::ForceForeground($w.hwnd); Start-Sleep -Milliseconds 300; [NAT]::TapKey(0x0D)
+      $gone=Wait-ForeignGone $w.hwnd
+    }
+    if(-not $gone){ [NAT]::TapKey(0x1B); $gone=Wait-ForeignGone $w.hwnd }   # и наконец Esc
+    if($gone){ Log ('  ЗАКРЫТО: '+$w.class+' «'+$w.title+'»'); Record-Foreign $w 'closed' }
+    else { Log ('  НЕ ЗАКРЫЛОСЬ: hwnd='+$w.hwnd+' '+$w.class+' «'+$w.title+'» proc='+$w.proc+' - окно надо разобрать руками'); Record-Foreign $w 'stuck' }
+  }
+  return (@(Get-ForeignWindows).Count -eq 0)
 }
 # The library view can close BY ITSELF (Steam jumps to HOME after updates/notifications or when
 # a stray click lands elsewhere) - a STEP2 pass does not guarantee STEP3/4 still see the library.
@@ -538,6 +626,9 @@ function Run-Pass{
     $before=@(Get-ManifestIds)
     $ok=$false
     for($t=1;$t -le 2 -and -not $ok;$t++){
+      # чужое окно (например диалог отказа упавшей игры) садится ровно поверх «УСТАНОВИТЬ» -
+      # убираем его ДО клика, иначе клик уходит в чужой window и установка не начинается
+      Close-StrayWindows ('STEP5: перед кликом УСТАНОВИТЬ, попытка '+$t) | Out-Null
       Ensure-SteamWindow | Out-Null
       Log ('STEP5: действие: кликаю «УСТАНОВИТЬ» на странице игры (попытка '+$t+')')
       Click-InSteam $inX $inY
@@ -587,6 +678,9 @@ function Run-Pass{
   Log 'STEP7: действие: закрываю игру (убиваю процесс)'
   foreach($p in @(Get-GameProc $appid)){ Log ('  действие: убиваю PID='+$p.Id); try{ Stop-Process -Id $p.Id -Force }catch{} }
   Start-Sleep -Seconds 3
+  # крах/убийство игры оставляет системный диалог ошибки (csrss, #32770) - он перекроет и кнопку
+  # диалога удаления, поэтому вычищаю окна сразу здесь, а не только на границе круга
+  Close-StrayWindows ('STEP8: после закрытия игры appid='+$appid) | Out-Null
   # STEP 8: uninstall (ONLY reachable after confirmed launch) + verify removal
   Log 'STEP8: запуск подтвержден и игра закрыта — можно удалять'
   Do-Uninstall $appid
@@ -605,6 +699,10 @@ for($round=1;$round -le $maxRounds;$round++){
   $script:Round=$round
   if($stopFile -and (Test-Path $stopFile)){ Log ('стоп-файл '+$stopFile+' — остановка после '+$doneRounds+' круг(ов)'); break }
   Log ('######## КРУГ '+$round+' из '+$maxRounds+' ########')
+  # ГЕЙТ ПО ОКНАМ: круг не начинается, пока на экране осталось что-то кроме Steam/IDE/оболочки.
+  # Не закрытое руками/автоматом чужое окно = остановка, чтобы оператор разобрался, а не молчаливый
+  # прогон вслепую (так раньше «зависали» круги: клик по кнопке уходил в диалог отказа упавшей игры).
+  if(-not (Close-StrayWindows ('старт круга '+$round))){ throw ('круг '+$round+': чужие окна не закрылись - остановка для разбора (см. '+$foreignCsv+' и data\shots\STRAY_*.png)') }
   $passOk=$false
   for($pass=1;$pass -le $maxPasses -and -not $passOk;$pass++){
     try{

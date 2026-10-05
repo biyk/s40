@@ -12,3 +12,6 @@ data/steam_ui_once_log.txt
 data/steam_cycle_log.txt
 data/steam_cycle_forever_log.txt
 data/steam_cycle_state.json
+
+# Dump of probe_newwin.ps1 (window list), regenerated on every investigation
+data/newwin.txt

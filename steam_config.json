@@ -34,6 +34,18 @@
       "accept_button_ref": [1062, 784],
       "ref_shot": "eula_dialog.png"
     },
+    "stray_windows": {
+      "_note": "ГЕЙТ ПО ОКНАМ (Close-StrayWindows): перед каждым кругом, перед кликом «УСТАНОВИТЬ» и после закрытия игры любое видимое нетитульное-не-легальное окно считается форс-мажором: скрипт делает скриншот, дописывает строку в csv и закрывает окно (WM_CLOSE -> Enter -> Esc). Если окно не закрылось - круг не начинается, чтобы оператор разобрался. Дополнительно всегда разрешены окна процессов, лежащих в steam_root (Steam.exe, steamwebhelper) - это и есть диалоги Steam.",
+      "allow_processes": [ "steam", "steamwebhelper", "GameOverlayUI", "phpstorm", "phpstorm64", "idea64", "webstorm64", "explorer", "conhost", "OpenConsole", "WindowsTerminal", "PowerShell", "pwsh", "cmd" ],
+      "_allow_classes_note": "классы оболочки Windows (рабочий стол, трей, острова UWP, IME) - их закрывать нельзя",
+      "allow_classes": [ "Progman", "WorkerW", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "Windows.UI.Core.CoreWindow", "CiceroUIWndFrame", "Default IME", "MSCTFIME UI" ],
+      "close_wait_sec": 5,
+      "csv": "data\\foreign_windows.csv",
+      "known_strays": [
+        { "class": "#32770", "proc": "csrss", "seen": "2026-10-05 18:31, 100 Funny Cats", "what": "системный диалог «<game>.exe - Application Error» после краха игры; садится ровно поверх кнопки «УСТАНОВИТЬ» и съедает клики" },
+        { "class": "ApplicationFrameWindow", "proc": "ApplicationFrameHost", "seen": "2026-10-05 18:35", "what": "окно UWP «Параметры» на весь экран поверх Steam" }
+      ]
+    },
     "shared_appids": [ 228980 ],
     "max_pass_attempts": 3,
     "rounds": 50,
