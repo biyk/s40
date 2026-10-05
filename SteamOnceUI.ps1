@@ -1,4 +1,4 @@
-<#
+﻿<#
   SteamOnceUI.ps1  -- UI-driven ONE-TIME run, AutoIt-style phase DETECTION (no per-step screenshots).
 
   Principles (operator-mandated):
@@ -19,7 +19,8 @@
       keep running run_seconds -> kill -> only THEN uninstall. Never delete an unrun game.
 
   Modes:
-    (default)        One full pass: maximize -> library -> never-filter -> first game -> install -> run -> delete.
+    (default)        Rounds loop: each round = one game install -> run -> delete; up to ui.rounds rounds.
+    -Rounds N        Number of rounds for this launch (0 = take ui.rounds from config).
     -NavOnly         Stop after STEP 4 (navigation verified).
     -InstallProbe    Stop after STEP 5 appid discovery, uninstall to clean up (bounded test).
     -ConfirmNow      Locate + click the blue dialog button right now (calibration helper).
@@ -38,7 +39,8 @@ param(
   [switch]$NavOnly,
   [switch]$InstallProbe,
   [switch]$ConfirmNow,
-  [switch]$SkipFilter
+  [switch]$SkipFilter,
+  [int]$Rounds = 0
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -69,7 +71,15 @@ $fgX =[int]$ui.first_game.x;$fgY=[int]$ui.first_game.y
 $inX =[int]$ui.install_button.x;$inY=[int]$ui.install_button.y
 $sharedIds=@($ui.shared_appids)
 $drect=@($ui.dialog_scan_rect); $drX=[int]$drect[0];$drY=[int]$drect[1];$drW=[int]$drect[2];$drH=[int]$drect[3]
+$bwt=@($ui.dialog_button_w); $btnWmin=if($bwt.Count -ge 2){[int]$bwt[0]}else{60}; $btnWmax=if($bwt.Count -ge 2){[int]$bwt[1]}else{300}
 $maxPasses = if ($ui.max_pass_attempts) { [int]$ui.max_pass_attempts } else { 3 }
+# Rounds: one round = one game (install -> run -> delete). After a round the game has playtime, so
+# it drops out of the «Незапущенные» filter and the NEXT round naturally picks the next game.
+$maxRounds   = if ($Rounds -gt 0) { $Rounds } elseif ($ui.rounds) { [int]$ui.rounds } else { 1 }
+$roundPause  = if ($ui.round_pause_sec) { [int]$ui.round_pause_sec } else { 5 }
+$stopFile    = if ($cfg.eternal -and $cfg.eternal.stop_file) { [string]$cfg.eternal.stop_file } else { '' }
+# Calibration/probe modes are single-shot by design - never run them 50 times.
+if ($NavOnly -or $InstallProbe -or $ConfirmNow) { $maxRounds = 1 }
 
 $logFile = Join-Path $PSScriptRoot 'data\steam_ui_once_log.txt'
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
@@ -147,27 +157,51 @@ function Test-RegionMatch([int]$x,[int]$y,[int]$w,[int]$h,[string]$refPath,[int]
 }
 # Steam CEF dialog affirmative button is blue (gradient ~0x2E7BDD..0x3897EB)
 function Test-BlueBtn($c){ return ($c.B -gt 150 -and ($c.B - $c.R) -gt 60 -and ($c.B - $c.G) -gt 30 -and $c.R -lt 150) }
-# Core scan: BOTTOM-MOST blue blob inside an absolute screen rect (= affirmative button; other
-# blue elements sit higher). Returns center {x,y} or null.
-function Find-BlueButtonInRect([int]$x0,[int]$y0,[int]$w,[int]$ht){
+# Непрерывные синие «пробеги» одной строки растра (пустоты <=3 px склеиваются). Возвращает
+# массив @{x1;x2} в координатах внутри rect.
+function Get-BlueRuns($bmp,[int]$w,[int]$y){
+  $runs=@(); $s=-1; $last=-1
+  for($px=0;$px -lt $w;$px++){
+    if(Test-BlueBtn ($bmp.GetPixel($px,$y))){ if($s -lt 0){ $s=$px }; $last=$px }
+    elseif($s -ge 0 -and ($px-$last) -gt 3){ $runs+=,@{x1=$s;x2=$last}; $s=-1 }
+  }
+  if($s -ge 0){ $runs+=,@{x1=$s;x2=$last} }
+  return ,$runs
+}
+# Core scan: the affirmative button is the LOWEST DENSE blue block. Candidate = a continuous
+# horizontal blue run of width [minW,maxW] (gaps <=3 px are merged, so one stray pixel of another
+# window/button cannot inflate the width). The run is accepted when the column range keeps blue
+# upwards for >=14 rows AND the resulting block is >=50% filled. The fill test is what separates a
+# button from text: the white caption in the middle of a narrow button (EULA «Принять» 116x32)
+# drops a single row to ~50%, but the whole block stays dense, while a text line is mostly holes
+# and stops at the empty row between lines. Thin blue text lines, the full-width active-window
+# border and blue body text are rejected by width/height.
+function Find-BlueButtonInRect([int]$x0,[int]$y0,[int]$w,[int]$ht,[int]$minW=60,[int]$maxW=300){
   if($w -le 10 -or $ht -le 10){ return $null }
   $bmp=Get-RegionBmp $x0 $y0 $w $ht
   try{
-    $maxY=-1
-    for($py=$ht-1;$py -ge 0 -and $maxY -lt 0;$py-=2){
-      for($px=0;$px -lt $w;$px+=2){
-        if(Test-BlueBtn ($bmp.GetPixel($px,$py))){ $maxY=$py; break }
+    for($py=$ht-1;$py -ge 0;$py--){
+      foreach($rn in (Get-BlueRuns $bmp $w $py)){
+        $bw=$rn.x2-$rn.x1
+        if($bw -lt $minW -or $bw -gt $maxW){ continue }
+        $top=$py; $guard=[Math]::Min($py,80)
+        while($top -gt 0 -and ($py-$top) -lt $guard){
+          $hit=0; $samples=0
+          for($qx=$rn.x1;$qx -le $rn.x2;$qx+=4){ $samples++; if(Test-BlueBtn ($bmp.GetPixel($qx,$top-1))){ $hit++ } }
+          if($samples -eq 0 -or ($hit/$samples) -lt 0.15){ break }
+          $top--
+        }
+        $bh=$py-$top+1
+        if($bh -lt 14){ continue }
+        $blue=0; $tot=0
+        for($ry=$top;$ry -le $py;$ry++){
+          for($qx=$rn.x1;$qx -le $rn.x2;$qx+=3){ $tot++; if(Test-BlueBtn ($bmp.GetPixel($qx,$ry))){ $blue++ } }
+        }
+        if($tot -eq 0 -or ($blue/$tot) -lt 0.5){ continue }
+        return @{ x=$x0+[int](($rn.x1+$rn.x2)/2); y=$y0+[int](($top+$py)/2); w=$bw; h=$bh }
       }
     }
-    if($maxY -lt 0){ return $null }
-    $minX=$w;$maxX=-1;$n=0
-    for($py=[Math]::Max(0,$maxY-24);$py -le $maxY;$py+=2){
-      for($px=0;$px -lt $w;$px+=2){
-        if(Test-BlueBtn ($bmp.GetPixel($px,$py))){ if($px -lt $minX){$minX=$px}; if($px -gt $maxX){$maxX=$px}; $n++ }
-      }
-    }
-    if($n -eq 0 -or $maxX -lt 0){ return $null }
-    return @{ x=$x0+[int](($minX+$maxX)/2); y=$y0+$maxY-10 }
+    return $null
   } finally { $bmp.Dispose() }
 }
 function Find-BlueButtonInWindow($hwnd){
@@ -176,8 +210,10 @@ function Find-BlueButtonInWindow($hwnd){
   if($r.left -lt 0){ return $null }
   return Find-BlueButtonInRect $r.left $r.top ($r.right-$r.left) ($r.bottom-$r.top)
 }
-# Install dialog = CEF overlay inside the MAIN Steam window: scan ui.dialog_scan_rect interpreted
-# RELATIVE TO THE STEAM WINDOW and clamped to it, so pixels of other apps are never picked up.
+# Install/EULA dialogs are CEF overlays INSIDE the MAIN Steam window: scan ui.dialog_scan_rect
+# interpreted RELATIVE TO THE STEAM WINDOW and clamped to it, so pixels of other apps are never
+# picked up. The rect must reach the bottom of the dialog - the EULA («Пользовательское соглашение»)
+# button «Принять» sits much lower than the plain install-confirm button.
 function Find-DialogBlueButton{
   $h=[NAT]::Find(@('Steam'))
   if($h -eq [IntPtr]::Zero){ return $null }
@@ -187,7 +223,7 @@ function Find-DialogBlueButton{
   $y0=[Math]::Max($wr.top,   $wr.top +$drY)
   $x1=[Math]::Min($wr.right, $wr.left+$drX+$drW)
   $y1=[Math]::Min($wr.bottom,$wr.top +$drY+$drH)
-  return Find-BlueButtonInRect $x0 $y0 ($x1-$x0) ($y1-$y0)
+  return Find-BlueButtonInRect $x0 $y0 ($x1-$x0) ($y1-$y0) $btnWmin $btnWmax
 }
 
 # ---------- phase evaluation + wait (returns bool; caller decides repair) ----------
@@ -305,6 +341,21 @@ function Click-InSteam([int]$x,[int]$y){
   $h=[NAT]::Find(@('Steam')); if($h -ne [IntPtr]::Zero){ [void][NAT]::ForceForeground($h) }
   [NAT]::Click($x,$y)
 }
+# Перед ЛЮБЫМ пиксельным поиском/кликом в окне надо убедиться, что окно ДЕЙСТВИТЕЛЬНО наверху:
+# GetWindowRect не врет о перекрытии, и пиксели в прямоугольнике диалога могут принадлежать
+# чужому окну (IDE/терминал) - тогда «синяя кнопка» найдется в тексте IDE, а клик уйдёт не туда.
+# Возвращает $true только когда GetForegroundWindow() реально равен нужному окну.
+function Ensure-OnTop($hwnd,[string]$what){
+  if($null -eq $hwnd -or $hwnd -eq [IntPtr]::Zero){ return $false }
+  for($f=1;$f -le 6;$f++){
+    [NAT]::TapKey(0x12)
+    [void][NAT]::ForceForeground($hwnd)
+    Start-Sleep -Milliseconds 300
+    if([NAT]::GetForegroundWindow() -eq $hwnd){ return $true }
+  }
+  Log ('  ВНИМАНИЕ: окно «'+$what+'» НЕ стало передним — пиксели в его rect могут быть от другого окна')
+  return $false
+}
 # The library view can close BY ITSELF (Steam jumps to HOME after updates/notifications or when
 # a stray click lands elsewhere) - a STEP2 pass does not guarantee STEP3/4 still see the library.
 # EVERY step that works with the filtered list must call this: verify library is still shown,
@@ -345,13 +396,14 @@ function Do-Uninstall([int]$appid){
     while((Get-Date) -lt $dl){ $dh=Find-UninstallWindow; if($dh -ne [IntPtr]::Zero){break}; Start-Sleep -Milliseconds 500 }
     if($dh -eq [IntPtr]::Zero){ Log '  окно диалога удаления НЕ появилось'; continue }
     Log '  дождался: окно «Удаление» на экране'
-    [void][NAT]::ForceForeground($dh); Start-Sleep -Milliseconds 400
+    $onTop=Ensure-OnTop $dh 'Удаление'
+    $onTopTxt=if($onTop){'да'}else{'НЕТ'}
     $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($dh,[ref]$r)
     # primary: blue affirmative button located by COLOR inside the dialog window itself;
     # fallback: fixed offset from the dialog window's top-left (window position varies, size doesn't)
     $b=Find-BlueButtonInWindow $dh
-    if($b){ [NAT]::Click($b.x,$b.y); Log ('  действие: подтверждаю удаление — клик по синей кнопке @'+$b.x+','+$b.y+' (окно @'+$r.left+','+$r.top+')') }
-    else { [NAT]::Click($r.left+$offX,$r.top+$offY); Log ('  действие: синюю кнопку не нашёл — кликаю по смещению @'+($r.left+$offX)+','+($r.top+$offY)+' (окно @'+$r.left+','+$r.top+')') }
+    if($b){ [NAT]::Click($b.x,$b.y); Log ('  действие: подтверждаю удаление — клик по синей кнопке @'+$b.x+','+$b.y+' (кнопка '+$b.w+'x'+$b.h+', окно @'+$r.left+','+$r.top+', наверху='+$onTopTxt+')') }
+    else { [NAT]::Click($r.left+$offX,$r.top+$offY); Log ('  действие: синюю кнопку не нашёл — кликаю по смещению @'+($r.left+$offX)+','+($r.top+$offY)+' (окно @'+$r.left+','+$r.top+', наверху='+$onTopTxt+')') }
     Log '  жду: исчезновения манифеста игры (до 20 с)...'
     $dl2=(Get-Date).AddSeconds(20)
     while((Get-Date) -lt $dl2){ if(-not (Test-Path (AcfPath $appid))){ break }; Start-Sleep -Milliseconds 500 }
@@ -491,21 +543,23 @@ function Run-Pass{
       Click-InSteam $inX $inY
       # Два возможных исхода (проверены вживую): Steam показывает CEF-диалог (надо кликнуть
       # синюю кнопку) ЛИБО установка сразу начинается БЕЗ диалога. Ждём и то и другое.
-      Log 'STEP5: жду: диалога установки (подтвержду сам) ИЛИ начала установки без диалога (до 30 с)...'
-      $dl=(Get-Date).AddSeconds(30); $tick=0
+      # Диалогов может быть ДВА подряд: подтверждение установки, а затем EULA
+      # («Пользовательское соглашение» -> «Принять») - поэтому крутимся, пока не появится манифест.
+      Log 'STEP5: жду: диалога установки/EULA (подтвержду сам) ИЛИ начала установки без диалога (до 45 с)...'
+      $dl=(Get-Date).AddSeconds(45); $tick=0
       while((Get-Date) -lt $dl){
         $new=@(Get-ManifestIds | Where-Object { $before -notcontains $_ -and $sharedIds -notcontains $_ })
-        if($new.Count -gt 0){ Log ('  дождался: установка началась без диалога, новый манифест appid='+$new[0]); $ok=$true; break }
+        if($new.Count -gt 0){ Log ('  дождался: установка началась, новый манифест appid='+$new[0]); $ok=$true; break }
         $b=Find-DialogBlueButton
         if($b){
-          $h=[NAT]::Find(@('Steam')); if($h -ne [IntPtr]::Zero){ [void][NAT]::ForceForeground($h) }
-          [NAT]::Click($b.x,$b.y); Log ('  действие: диалог установки — подтверждаю клик по синей кнопке @'+$b.x+','+$b.y)
+          $h=[NAT]::Find(@('Steam')); $onTopTxt=if(Ensure-OnTop $h 'Steam'){'да'}else{'НЕТ'}
+          [NAT]::Click($b.x,$b.y); Log ('  действие: диалог (подтверждение установки / EULA «Принять») — кликаю синюю кнопку @'+$b.x+','+$b.y+' размером '+$b.w+'x'+$b.h+' (наверху='+$onTopTxt+')')
         } else { if(($tick % 5) -eq 0){ Log '  жду: диалог появится ИЛИ установка начнётся сама (манифест)...' } }
         $tick++; Start-Sleep -Milliseconds 1000
       }
     }
     $new=@(Get-ManifestIds | Where-Object { $before -notcontains $_ -and $sharedIds -notcontains $_ })
-    if(-not $ok -or $new.Count -eq 0){ throw 'STEP5: установка не началась: нет ни подтверждённого диалога, ни нового манифеста за 30 с' }
+    if(-not $ok -or $new.Count -eq 0){ throw 'STEP5: установка не началась: нет ни подтверждённого диалога, ни нового манифеста за 45 с (возможен диалог, чья кнопка не попадает в ui.dialog_scan_rect — смотри data\shots\*FAIL.png)' }
     $appid=$new[0]
     $st=Get-AppManifestState $appid
     Log ('STEP5 OK: установка началась, appid='+$appid+' StateFlags='+$st.flags+' (проверено)')
@@ -539,22 +593,36 @@ function Run-Pass{
   Log ('=== ПРОГОН ГОТОВ: appid='+$appid+' установлен, запущен, удален ===')
 }
 
-# ---------------- MAIN: pass loop with clean-slate escalation ----------------
-Log '=== SteamOnceUI: СТАРТ (проверка -> самопочинка -> рестарт Steam при проблемах) ==='
-$passOk=$false
-for($pass=1;$pass -le $maxPasses -and -not $passOk;$pass++){
-  try{
-    Log ('===== ПОПЫТКА ПРОГОНА '+$pass+' из '+$maxPasses+' =====')
-    if(-not (Ensure-SteamWindow)){ throw 'перед стартом нет доступного окна Steam' }
-    Run-Pass
-    $passOk=$true
-  } catch {
-    $msg=$_.Exception.Message
-    Write-Host ('ПРОГОН '+$pass+' ПРОВАЛЕН: '+$msg)
-    Log ('ПРОГОН '+$pass+' ПРОВАЛЕН: '+$msg)
-    try{ $p=Shot ('PASS'+$pass+'_FAIL'); Log ('  скриншот места ошибки: '+$p) }catch{}
-    if($pass -lt $maxPasses){ Log '  ЭСКАЛАЦИЯ: перезапускаю Steam и пробую прогон заново с STEP1'; Restart-Steam | Out-Null }
+# ---------------- MAIN: rounds loop; inside a round: pass loop with clean-slate escalation ----------------
+# Запуск оператором = намерение работать: устаревший стоп-файл (остался от остановки прошлого
+# цикла) чистим ОДИН раз на старте, иначе 50 кругов превратились бы в 0. Создать его снова можно
+# в любой момент — цикл доделает текущий круг и аккуратно завершится.
+if($stopFile -and (Test-Path $stopFile)){ Remove-Item $stopFile -Force -ErrorAction SilentlyContinue; Log ('удалил старый стоп-файл '+$stopFile+' (запуск = работаю до конца)') }
+Log ('=== SteamOnceUI: СТАРТ: кругов до '+$maxRounds+' (проверка -> самопочинка -> рестарт Steam при проблемах) ===')
+$script:Round=0
+$doneRounds=0
+for($round=1;$round -le $maxRounds;$round++){
+  $script:Round=$round
+  if($stopFile -and (Test-Path $stopFile)){ Log ('стоп-файл '+$stopFile+' — остановка после '+$doneRounds+' круг(ов)'); break }
+  Log ('######## КРУГ '+$round+' из '+$maxRounds+' ########')
+  $passOk=$false
+  for($pass=1;$pass -le $maxPasses -and -not $passOk;$pass++){
+    try{
+      Log ('===== ПОПЫТКА ПРОГОНА '+$pass+' из '+$maxPasses+' (круг '+$round+') =====')
+      if(-not (Ensure-SteamWindow)){ throw 'перед стартом нет доступного окна Steam' }
+      Run-Pass
+      $passOk=$true
+    } catch {
+      $msg=$_.Exception.Message
+      Write-Host ('КРУГ '+$round+' ПРОГОН '+$pass+' ПРОВАЛЕН: '+$msg)
+      Log ('КРУГ '+$round+' ПРОГОН '+$pass+' ПРОВАЛЕН: '+$msg)
+      try{ $p=Shot ('R'+$round+'P'+$pass+'_FAIL'); Log ('  скриншот места ошибки: '+$p) }catch{}
+      if($pass -lt $maxPasses){ Log '  ЭСКАЛАЦИЯ: перезапускаю Steam и пробую прогон заново с STEP1'; Restart-Steam | Out-Null }
+    }
   }
+  if(-not $passOk){ throw ('круг '+$round+': все '+$maxPasses+' попытки прогона провалены') }
+  $doneRounds++
+  Log ('=== КРУГ '+$round+' ГОТОВ: обработано игр '+$doneRounds+' (последний appid='+$script:PassAppid+') ===')
+  if($round -lt $maxRounds){ Log ('  жду: '+$roundPause+' с перед следующим кругом...'); Start-Sleep -Seconds $roundPause }
 }
-if(-not $passOk){ throw ('все '+$maxPasses+' попытки прогона провалены') }
-Log '=== SteamOnceUI: ВСЁ OK ==='
+Log ('=== SteamOnceUI: ВСЁ OK: кругов выполнено '+$doneRounds+' из '+$maxRounds+' ===')

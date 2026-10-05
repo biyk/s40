@@ -1,0 +1,6 @@
+# JetBrains IDE local state (vcs.xml etc.) - not part of the automation
+.idea/
+
+# Runtime control file: if it exists, the cycle stops immediately after the current
+# game. A stale one left in the repo/working copy would silently make a launch do 0 rounds.
+data/steam_cycle.stop
