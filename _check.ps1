@@ -9,7 +9,7 @@ function Chk($f){
 }
 Chk (Join-Path $root 'SteamOnceUI.ps1')
 Chk (Join-Path $root 'run_ui.ps1')
-foreach($n in 'stray_win.ps1','probe_procs.ps1','probe_newwin.ps1','probe_uninst.ps1','probe_eula.ps1','test_btn.ps1','crop_ref.ps1','ls_shots.ps1','add_bom.ps1'){
+foreach($n in 'stray_win.ps1','probe_procs.ps1','probe_newwin.ps1','probe_uninst.ps1','probe_eula.ps1','probe_crash.ps1','tail_steam.ps1','blue_btn.ps1','test_btn.ps1','regress.ps1','crop_ref.ps1','ls_shots.ps1','add_bom.ps1'){
   Chk (Join-Path $root $n)
 }
 try{ $null=Get-Content (Join-Path $root 'steam_config.json') -Raw -Encoding UTF8 | ConvertFrom-Json; 'JSON OK' }

@@ -24,6 +24,7 @@
     -NavOnly         Stop after STEP 4 (navigation verified).
     -InstallProbe    Stop after STEP 5 appid discovery, uninstall to clean up (bounded test).
     -ConfirmNow      Locate + click the blue dialog button right now (calibration helper).
+    -FindInstall     Print where the cycle would click «УСТАНОВИТЬ» on the game page (NO click).
     -Capture <phase> Save reference for a visual phase.
     -TestPhase <p>   Evaluate one phase detector and print result.
     -ShowColor X Y   Print pixel color at coords.
@@ -39,6 +40,7 @@ param(
   [switch]$NavOnly,
   [switch]$InstallProbe,
   [switch]$ConfirmNow,
+  [switch]$FindInstall,
   [switch]$StrayNow,
   [switch]$FixStray,
   [switch]$SkipFilter,
@@ -94,7 +96,7 @@ $maxRounds   = if ($Rounds -gt 0) { $Rounds } elseif ($ui.rounds) { [int]$ui.rou
 $roundPause  = if ($ui.round_pause_sec) { [int]$ui.round_pause_sec } else { 5 }
 $stopFile    = if ($cfg.eternal -and $cfg.eternal.stop_file) { [string]$cfg.eternal.stop_file } else { '' }
 # Calibration/probe modes are single-shot by design - never run them 50 times.
-if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow) { $maxRounds = 1 }
+if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow -or $FindInstall) { $maxRounds = 1 }
 
 $logFile = Join-Path $PSScriptRoot 'data\steam_ui_once_log.txt'
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
@@ -170,54 +172,18 @@ function Test-RegionMatch([int]$x,[int]$y,[int]$w,[int]$h,[string]$refPath,[int]
     return @{ sim=[math]::Round($sim,1); ok=($sim -ge $minSim) }
   } finally { $cur.Dispose(); $ref.Dispose() }
 }
-# Steam CEF dialog affirmative button is blue (gradient ~0x2E7BDD..0x3897EB)
-function Test-BlueBtn($c){ return ($c.B -gt 150 -and ($c.B - $c.R) -gt 60 -and ($c.B - $c.G) -gt 30 -and $c.R -lt 150) }
-# Непрерывные синие «пробеги» одной строки растра (пустоты <=3 px склеиваются). Возвращает
-# массив @{x1;x2} в координатах внутри rect.
-function Get-BlueRuns($bmp,[int]$w,[int]$y){
-  $runs=@(); $s=-1; $last=-1
-  for($px=0;$px -lt $w;$px++){
-    if(Test-BlueBtn ($bmp.GetPixel($px,$y))){ if($s -lt 0){ $s=$px }; $last=$px }
-    elseif($s -ge 0 -and ($px-$last) -gt 3){ $runs+=,@{x1=$s;x2=$last}; $s=-1 }
-  }
-  if($s -ge 0){ $runs+=,@{x1=$s;x2=$last} }
-  return ,$runs
-}
-# Core scan: the affirmative button is the LOWEST DENSE blue block. Candidate = a continuous
-# horizontal blue run of width [minW,maxW] (gaps <=3 px are merged, so one stray pixel of another
-# window/button cannot inflate the width). The run is accepted when the column range keeps blue
-# upwards for >=14 rows AND the resulting block is >=50% filled. The fill test is what separates a
-# button from text: the white caption in the middle of a narrow button (EULA «Принять» 116x32)
-# drops a single row to ~50%, but the whole block stays dense, while a text line is mostly holes
-# and stops at the empty row between lines. Thin blue text lines, the full-width active-window
-# border and blue body text are rejected by width/height.
+# Steam CEF dialog affirmative button is blue (gradient ~0x2E7BDD..0x3897EB). Сам скан вынесен в
+# blue_btn.ps1 как КОМПИЛИРУЕМЫЙ C# и общая точка входа для офлайн-теста test_btn.ps1: тот же
+# перебор пикселей на PowerShell (GetPixel или буфер LockBits через функцию) занимал 215 СЕКУНД на
+# прямоугольнике диалога, где кнопки нет - из-за этого каждый цикл «жду» висел минутами.
+. (Join-Path $PSScriptRoot 'blue_btn.ps1')
+# Core scan: the affirmative button is the LOWEST DENSE blue block (алгоритм и пороги — в
+# blue_btn.ps1). Возвращает @{x;y;w;h} в ЭКРАННЫХ координатах или $null.
 function Find-BlueButtonInRect([int]$x0,[int]$y0,[int]$w,[int]$ht,[int]$minW=60,[int]$maxW=300){
   if($w -le 10 -or $ht -le 10){ return $null }
-  $bmp=Get-RegionBmp $x0 $y0 $w $ht
-  try{
-    for($py=$ht-1;$py -ge 0;$py--){
-      foreach($rn in (Get-BlueRuns $bmp $w $py)){
-        $bw=$rn.x2-$rn.x1
-        if($bw -lt $minW -or $bw -gt $maxW){ continue }
-        $top=$py; $guard=[Math]::Min($py,80)
-        while($top -gt 0 -and ($py-$top) -lt $guard){
-          $hit=0; $samples=0
-          for($qx=$rn.x1;$qx -le $rn.x2;$qx+=4){ $samples++; if(Test-BlueBtn ($bmp.GetPixel($qx,$top-1))){ $hit++ } }
-          if($samples -eq 0 -or ($hit/$samples) -lt 0.15){ break }
-          $top--
-        }
-        $bh=$py-$top+1
-        if($bh -lt 14){ continue }
-        $blue=0; $tot=0
-        for($ry=$top;$ry -le $py;$ry++){
-          for($qx=$rn.x1;$qx -le $rn.x2;$qx+=3){ $tot++; if(Test-BlueBtn ($bmp.GetPixel($qx,$ry))){ $blue++ } }
-        }
-        if($tot -eq 0 -or ($blue/$tot) -lt 0.5){ continue }
-        return @{ x=$x0+[int](($rn.x1+$rn.x2)/2); y=$y0+[int](($top+$py)/2); w=$bw; h=$bh }
-      }
-    }
-    return $null
-  } finally { $bmp.Dispose() }
+  $a=[BLUE]::FindOnScreen($x0,$y0,$w,$ht,$minW,$maxW)
+  if($null -eq $a){ return $null }
+  return @{ x=[int]$a[0]; y=[int]$a[1]; w=[int]$a[2]; h=[int]$a[3] }
 }
 function Find-BlueButtonInWindow($hwnd){
   if($null -eq $hwnd -or $hwnd -eq [IntPtr]::Zero){ return $null }
@@ -238,6 +204,20 @@ function Find-DialogBlueButton{
   $y0=[Math]::Max($wr.top,   $wr.top +$drY)
   $x1=[Math]::Min($wr.right, $wr.left+$drX+$drW)
   $y1=[Math]::Min($wr.bottom,$wr.top +$drY+$drH)
+  return Find-BlueButtonInRect $x0 $y0 ($x1-$x0) ($y1-$y0) $btnWmin $btnWmax
+}
+# Кнопка «УСТАНОВИТЬ» на СТРАНИЦЕ ИГРЫ тоже синяя - ищем её по ЦВЕТУ, а не по фиксированной точке:
+# высота шапки страницы зависит от игры, а промах на несколько пикселей молча стоит всего круга
+# (клик уходит в фон и STEP5 ждёт 45 с впустую). Полоса поиска - вокруг ui.install_button.
+function Find-InstallButton{
+  $h=[NAT]::Find(@('Steam'))
+  if($h -eq [IntPtr]::Zero){ return $null }
+  $wr=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$wr)
+  if($wr.left -lt 0){ return $null }   # свернуто - на странице ничего не видно
+  $x0=[Math]::Max($wr.left,  $wr.left+$inX-120)
+  $y0=[Math]::Max($wr.top,   $wr.top +$inY-45)
+  $x1=[Math]::Min($wr.right, $wr.left+$inX+200)
+  $y1=[Math]::Min($wr.bottom,$wr.top +$inY+55)
   return Find-BlueButtonInRect $x0 $y0 ($x1-$x0) ($y1-$y0) $btnWmin $btnWmax
 }
 
@@ -364,7 +344,10 @@ function Ensure-SteamWindow{
   return $false
 }
 function Click-InSteam([int]$x,[int]$y){
-  $h=[NAT]::Find(@('Steam')); if($h -ne [IntPtr]::Zero){ [void][NAT]::ForceForeground($h) }
+  # ОДНОГО ForceForeground МАЛО: IDE/терминал могут вернуть фокус себе через мгновение, и клик
+  # уйдёт по чужому окну (так молча умер клик «УСТАНОВИТЬ» на странице игры).
+  $h=[NAT]::Find(@('Steam'))
+  if($h -ne [IntPtr]::Zero){ if(-not (Ensure-OnTop $h 'Steam')){ Log ('  ВНИМАНИЕ: клик @'+$x+','+$y+' уходит НЕ в Steam - окно не удержало передний план') } }
   [NAT]::Click($x,$y)
 }
 # Перед ЛЮБЫМ пиксельным поиском/кликом в окне надо убедиться, что окно ДЕЙСТВИТЕЛЬНО наверху:
@@ -554,6 +537,15 @@ if ($ConfirmNow) {
   else { Log 'синяя кнопка диалога НЕ найдена в зоне поиска (открыт ли вообще диалог?)' }
   return
 }
+if ($FindInstall) {
+  # только показать, что увидит поисковик кнопки «УСТАНОВИТЬ» (никаких кликов):
+  #   powershell -File SteamOnceUI.ps1 -FindInstall
+  Ensure-SteamWindow | Out-Null
+  $b=Find-InstallButton
+  if($b){ Log ('кнопка «УСТАНОВИТЬ» найдена по цвету @'+$b.x+','+$b.y+' размером '+$b.w+'x'+$b.h+' (фикс. точка была @'+$inX+','+$inY+')') }
+  else { Log ('кнопка «УСТАНОВИТЬ» по цвету НЕ найдена вокруг @'+$inX+','+$inY+' — STEP5 кликнул бы фиксированную точку (открыта ли страница игры?)') }
+  return
+}
 if ($Capture) {
   if(-not $uiPhases.PSObject.Properties[$Capture]){ throw "неизвестная фаза '$Capture'" }
   Ensure-SteamWindow | Out-Null; Start-Sleep -Milliseconds 800   # эталон снимаем только когда Steam реально на переднем плане
@@ -648,7 +640,10 @@ function Run-Pass{
       Close-StrayWindows ('STEP5: перед кликом УСТАНОВИТЬ, попытка '+$t) | Out-Null
       Ensure-SteamWindow | Out-Null
       Log ('STEP5: действие: кликаю «УСТАНОВИТЬ» на странице игры (попытка '+$t+')')
-      Click-InSteam $inX $inY
+      # сначала кнопка найденная по цвету (держит позицию если страница сдвинулась), иначе фикс. точка
+      $ib=Find-InstallButton
+      if($ib){ Log ('  нашёл синюю «УСТАНОВИТЬ» по цвету @'+$ib.x+','+$ib.y+' размером '+$ib.w+'x'+$ib.h); Click-InSteam $ib.x $ib.y }
+      else { Log ('  по цвету кнопку не нашёл — кликаю фиксированную точку @'+$inX+','+$inY); Click-InSteam $inX $inY }
       # Два возможных исхода (проверены вживую): Steam показывает CEF-диалог (надо кликнуть
       # синюю кнопку) ЛИБО установка сразу начинается БЕЗ диалога. Ждём и то и другое.
       # Диалогов может быть ДВА подряд: подтверждение установки, а затем EULA

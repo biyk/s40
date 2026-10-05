@@ -46,42 +46,8 @@ public class UP{
  public static void Click(int x,int y){ SetCursorPos(x,y); System.Threading.Thread.Sleep(250); mouse_event(0x2,0,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(0x4,0,0,0,IntPtr.Zero); }
 }
 "@
-function Test-Blue($c){ return ($c.B -gt 150 -and ($c.B - $c.R) -gt 60 -and ($c.B - $c.G) -gt 30 -and $c.R -lt 150) }
-# same as Get-BlueRuns in SteamOnceUI.ps1: continuous blue runs of one row, gaps <=3 px merged
-function Get-BlueRuns($bmp,[int]$w,[int]$y){
-  $runs=@(); $s=-1; $last=-1
-  for($px=0;$px -lt $w;$px++){
-    if(Test-Blue ($bmp.GetPixel($px,$y))){ if($s -lt 0){ $s=$px }; $last=$px }
-    elseif($s -ge 0 -and ($px-$last) -gt 3){ $runs+=,@{x1=$s;x2=$last}; $s=-1 }
-  }
-  if($s -ge 0){ $runs+=,@{x1=$s;x2=$last} }
-  return ,$runs
-}
-function Find-BlueButton($bmp,[int]$w,[int]$ht,[int]$x0,[int]$y0,[int]$minW,[int]$maxW){
-  for($py=$ht-1;$py -ge 0;$py--){
-    foreach($rn in (Get-BlueRuns $bmp $w $py)){
-      $bw=$rn.x2-$rn.x1
-      if($bw -lt $minW -or $bw -gt $maxW){ continue }
-      $top=$py; $guard=[Math]::Min($py,80)
-      while($top -gt 0 -and ($py-$top) -lt $guard){
-        $hit=0; $samples=0
-        for($qx=$rn.x1;$qx -le $rn.x2;$qx+=4){ $samples++; if(Test-Blue ($bmp.GetPixel($qx,$top-1))){ $hit++ } }
-        if($samples -eq 0 -or ($hit/$samples) -lt 0.15){ break }
-        $top--
-      }
-      $bh=$py-$top+1
-      if($bh -lt 14){ continue }
-      $blue=0; $tot=0
-      for($ry=$top;$ry -le $py;$ry++){
-        for($qx=$rn.x1;$qx -le $rn.x2;$qx+=3){ $tot++; if(Test-Blue ($bmp.GetPixel($qx,$ry))){ $blue++ } }
-      }
-      if($tot -eq 0 -or ($blue/$tot) -lt 0.5){ continue }
-      Write-Host ('  run x '+($x0+$rn.x1)+'..'+($x0+$rn.x2)+' bottom y='+($y0+$py)+'  w='+$bw+' h='+$bh+'  <= PICKED')
-      return @{ x=$x0+[int](($rn.x1+$rn.x2)/2); y=$y0+[int](($top+$py)/2); w=$bw; h=$bh }
-    }
-  }
-  return $null
-}
+# THE SAME scanner the cycle uses (compiled C#, shared file) - no duplicated algorithm here.
+. (Join-Path $PSScriptRoot 'blue_btn.ps1')
 # Cyrillic dialog titles are built from char codes so this file stays pure ASCII (PS 5.1 rule).
 $UDAL=[string]([char]0x0423+[char]0x0434+[char]0x0430+[char]0x043B)
 $patterns=@($Title,$UDAL) | Where-Object { $_ }
@@ -109,10 +75,11 @@ Write-Host ('rect after focus '+$r.left+','+$r.top+','+$r.right+','+$r.bottom+' 
 $bmp=New-Object System.Drawing.Bitmap($w,$ht)
 $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.left,$r.top,0,0,(New-Object System.Drawing.Size($w,$ht))); $g.Dispose()
 $bmp.Save($out,[System.Drawing.Imaging.ImageFormat]::Png)
-Write-Host ('dialog crop -> '+$out)
-Write-Host 'candidates (bottom-up):'
-$b=Find-BlueButton $bmp $w $ht $r.left $r.top $MinW $MaxW
 $bmp.Dispose()
+Write-Host ('dialog crop -> '+$out)
+Write-Host 'scan (lowest dense blue block, same code as the cycle):'
+$a=[BLUE]::FindOnScreen($r.left,$r.top,$w,$ht,$MinW,$MaxW)
+if($a){ $b=@{ x=[int]$a[0]; y=[int]$a[1]; w=[int]$a[2]; h=[int]$a[3] } } else { $b=$null }
 if($b){ Write-Host ('BUTTON FOUND @'+$b.x+','+$b.y+' size='+$b.w+'x'+$b.h) } else { Write-Host 'BUTTON NOT FOUND' }
 if($Do -and $b){ [UP]::Click($b.x,$b.y); Write-Host ('CLICKED '+$b.x+','+$b.y) }
 elseif($Do){ Write-Host 'no click: nothing found' }
