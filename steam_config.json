@@ -1,0 +1,76 @@
+{
+  "steam_root": "C:\\Program Files (x86)\\Steam",
+  "skip_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_skip_list.csv",
+  "cycle_log": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_cycle_log.txt",
+
+  "run_seconds": 60,
+  "install_timeout_sec": 1800,
+  "uninstall_timeout_sec": 240,
+  "launch_settle_sec": 90,
+  "poll_interval_sec": 3,
+
+  "install_dialog_button": { "x": 880, "y": 650 },
+
+  "ui": {
+    "shots_dir": "C:\\Users\\Name\\Desktop\\s40\\data\\shots",
+    "refs_dir": "C:\\Users\\Name\\Desktop\\s40\\data\\refs",
+    "step_pause_ms": 900,
+    "poll_ms": 300,
+    "phase_timeout_sec": 20,
+    "library_tab": { "x": 235, "y": 48 },
+    "filter_funnel": { "x": 243, "y": 178 },
+    "never_launched_checkbox": { "x": 562, "y": 306 },
+    "first_game": { "x": 60, "y": 243 },
+    "install_button": { "x": 388, "y": 421 },
+    "install_dialog": { "confirm_button": { "x": 890, "y": 631 } },
+    "uninstall_dialog": { "title": [ "Удал", "Uninstall" ], "confirm_offset": [115, 180] },
+    "dialog_scan_rect": [650, 440, 620, 220],
+    "shared_appids": [ 228980 ],
+    "max_pass_attempts": 3,
+    "phases": {
+      "library_open": { "check": "all", "of": [
+        { "check": "pixelSearch", "rect": [180, 40, 124, 24], "expect": "0x1E90FF", "tol": 40 },
+        { "check": "region", "rect": [8, 88, 200, 22], "ref": "library_open.png", "tol": 30, "min_sim": 85 }
+      ]},
+      "never_filter": { "check": "pixelSearch", "rect": [18, 166, 150, 24], "expect": "0x1E90FF", "tol": 40 },
+      "game_page":    { "check": "region", "rect": [300, 502, 430, 32], "ref": "game_page.png", "tol": 30, "min_sim": 85 }
+    }
+  },
+
+  "dialog": {
+    "titles": ["Удал", "Установ", "Uninstall", "Install"],
+    "default_button_rel": { "x": 0.24, "y": 0.86 },
+    "confirm_timeout_sec": 15
+  },
+
+  "eternal": {
+    "queue_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_queue.csv",
+    "log_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_cycle_forever_log.txt",
+    "state_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_cycle_state.json",
+    "stop_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_cycle.stop",
+    "done_file": "C:\\Users\\Name\\Desktop\\s40\\data\\steam_done_list.csv",
+    "pause_between_sec": 5,
+    "min_free_gb": 5,
+    "max_rounds": 0
+  },
+
+  "fail_signatures": [
+    "Failed building depot dependency",
+    "Invalid content configuration",
+    "update canceled",
+    "is not downloadable",
+    "Disk write failure",
+    "failed consistency check"
+  ],
+
+  "candidates": [
+    { "appid": 3609170, "name": "**" },
+    { "appid": 515880,  "name": "001 Game Creator Demo" },
+    { "appid": 2930280, "name": "0101" },
+    { "appid": 2706960, "name": "027" },
+    { "appid": 952950,  "name": "03.04" },
+    { "appid": 975450,  "name": "03.04 Demo" },
+    { "appid": 4775970, "name": "0.5%" },
+    { "appid": 1101290, "name": "0Gravity" }
+  ]
+}

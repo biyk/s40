@@ -1,0 +1,58 @@
+=== DIAG 2 ===
+--- OS build ---
+ProductName=Windows 10 Home Release= DisplayVersion=20H2 UBR=804 Build=19042
+--- NetFx3 package payload presence in WinSxS ---
+pkg: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.mum
+pkg: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1.mum
+pkg: Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.mum
+pkg: Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~10.0.19041.1.mum
+pkg: Microsoft-Windows-NetFx3-WCF-OC-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-WCF-OC-Package~31bf3856ad364e35~amd64~ru-RU~10.0.19041.1.mum
+pkg: Microsoft-Windows-NetFx3-WCF-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1.cat
+pkg: Microsoft-Windows-NetFx3-WCF-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1.mum
+Framework dir v3.0: exists=False v3.5: exists=False
+--- drive D: content ---
+D: not accessible
+disk C: drvtype=3 freesize=22.9GB label=
+disk D: drvtype=5 freesize=0GB label=
+--- TLS check to WU CDN (ascii) ---
+OK http://download.windowsupdate.com/ -> 200 text/html
+ERR https://download.windowsupdate.com/c/Microsoft/download/ -> MethodInvocationException : ?????????? ??? ?????? "GetResponse" ? "0" ???????????: "??????? ?????????? ???????: ?? ??????? ?????????? ????????????? ????????? ??? ??????????? ?????? SSL/TLS."
+ERR https://www.microsoft.com/ -> MethodInvocationException : ?????????? ??? ?????? "GetResponse" ? "0" ???????????: "????????? ?????? ????????? ??????: (403) ?????????."
+--- BITS transfer jobs ---
+--- DISM get-capabilities (needs admin, may fail) ---
+dism: 
+dism: Error: 740
+dism: 
+dism: Elevated permissions are required to run DISM. 
+dism: Use an elevated command prompt to complete these tasks.
+--- CBS log tail (NetFx3 lines) ---
+cbs:   { (null) -> 10.0.19041.1 Microsoft-Windows-NETFX35WPFComp.Resources, arch amd64, culture [l:5]'ru-RU', nonSxS, pkt {l:8 b:31bf3856ad364e35} }
+cbs:   { (null) -> 10.0.19041.1 NetFx3-Microsoft.Transactions.Bridge.Registry, arch x86, nonSxS, pkt {l:8 b:31bf3856ad364e35} }
+cbs:   { (null) -> 10.0.19041.1 NetFx35CDF-CDF_SQL_FILES, arch amd64, nonSxS, pkt {l:8 b:31bf3856ad364e35} }
+cbs:   { (null) -> 10.0.19041.1 NetFx35Linq-System.Core, arch x86, nonSxS, pkt {l:8 b:31bf3856ad364e35} }
+cbs:   { (null) -> 10.0.19041.1 NetFx35Linq-Microsoft.VisualC.STLCLR, arch x86, nonSxS, pkt {l:8 b:31bf3856ad364e35} }
+cbs: 2026-10-05 12:00:01, Info                  CBS    Reporting selectable update change for package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, update: NetFx3, start: Absent, applicable: Installed, target: Installed, client id: Windows Optional Component Manager Command-Line, initiated offline: False, execution sequence: 319, first merged sequence: 319, download source: 10, download time (secs): 35, download status: 0x80073712 (ERROR_SXS_COMPONENT_STORE_CORRUPT),reboot required: False, overall result:0x80073712 (ERROR_SXS_COMPONENT_STORE_CORRUPT)
+cbs: 2026-10-05 12:00:01, Info                  CBS    Reporting package change for package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, current: Installed, pending: Default, start: Installed, applicable: Installed, target: Installed, limit: Installed, status: 0x0, failure source: Execute, reboot required: False, client id: Windows Optional Component Manager Command-Line, initiated offline: False, execution sequence: 319, first merged sequence: 319, reboot reason: REBOOT_NOT_REQUIRED, RM App session: -1, RM App name: N/A, FileName in use: N/A, release type: Feature Pack, OC operation: True, download source: 10, download time (secs): 35, download status: 0x0 (S_OK), Express download: False, Download Size: 72783629
+cbs: 2026-10-05 12:00:01, Info                  CBS    Reporting package change completion for package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, current: Installed, original: Installed, target: Installed, status: 0x80073712, failure source: Execute, failure details: "(null)", client id: Windows Optional Component Manager Command-Line, initiated offline: False, execution sequence: 319, first merged sequence: 319, pending decision: InteractiveInstallFailed, primitive execution context: Interactive 
+cbs: 2026-10-05 12:00:01, Info                  CBS    Reporting capability session finalize status: 0x80073712, client id: Windows Optional Component Manager Command-Line, reboot count: 0, capabilities: NetFX3~, state: Installed, ID: 31282343_3414038004, RetryID: (null), retryStatus: 0, torn state reservicing: 0x80004001, download source: 10
+cbs: 2026-10-05 12:00:14, Info                  CSI    00003a2d Warning: Unable to repair payload file ([l:48]'Microsoft-Windows-NETFX35CDFComp-Replacement.man') for component ([l:100 ml:140]'amd64_microsoft-windows-m..cementmanifests-com_31bf3856ad364e35_10.0.19041.746_none_95ea7ee381d003dc') from backups directory with disposition (2). A backup file may not exist or may be corrupt. Falling back to WU.
+cbs: 2026-10-05 12:00:26, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, new state: On
+cbs: 2026-10-05 12:00:26, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, current State: Off, new state: On, RemovePayload: 0
+cbs: 2026-10-05 12:00:35, Info                  CBS    Repr: Add missing payload:amd64_microsoft-windows-m..cementmanifests-com_31bf3856ad364e35_10.0.19041.746_none_95ea7ee381d003dc\Microsoft-Windows-NETFX35CDFComp-Replacement.man
+cbs: 2026-10-05 12:00:41, Info                  CBS    Skip FODs not currently installed: Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~10.0.19041.1, state: Staged
+cbs: 2026-10-05 12:02:02, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, new state: On
+cbs: 2026-10-05 12:02:02, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, current State: Off, new state: On, RemovePayload: 0
+cbs: 2026-10-05 12:04:46, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, new state: On
+cbs: 2026-10-05 12:04:46, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, current State: Off, new state: On, RemovePayload: 0
+cbs: 2026-10-05 12:10:53, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, new state: On
+cbs: 2026-10-05 12:10:53, Info                  CBS    Update: Setting Install State, Package: Microsoft-Windows-NetFx3-OC-Package~31bf3856ad364e35~amd64~~10.0.19041.1, Update: NetFx3, current State: Off, new state: On, RemovePayload: 0
+cbs last write: 10/05/2026 12:17:41
+--- DISM log dir ---
+C:\Windows\Logs exists=True
+C:\Windows\Logs\DISM exists=False
+--- done ---

@@ -1,0 +1,22 @@
+=== DIAG C ===
+--- pending reboot / CBS pending.xml ---
+pending.xml exists = False
+RebootRequired TxR exists = False
+PendingFileRename present = True
+--- search local sxs sources (read-only) ---
+C:\sources\sxs exists=False
+C:\$WINDOWS.~BT\Sources\sxs exists=False
+D:\sources\sxs exists=False
+E:\sources\sxs exists=False
+F:\sources\sxs exists=False
+G:\sources\sxs exists=False
+C:\$WINDOWS.~BT exists = False
+  root dir: C:\Windows
+--- any install.wim / esd with sxs on fixed drives ---
+--- optical/removable drives ---
+C: DriveType=3 (5=CD,3=HDD)
+D: DriveType=5 (5=CD,3=HDD)
+--- WU https reachability detail (TLS handshake) ---
+OK http://download.windowsupdate.com/ 200
+ERR http://www.download.windowsupdate.com/msdownload/update/v3/static/trustedcert/enabledrootsst.cab ????????? ?????? ????????? ??????: (404) ?? ??????.
+--- done ---

@@ -1,0 +1,20 @@
+=== D: SOURCES DEEP ===
+--- D:\ full (attributes) ---
+  [ReadOnly, Directory] boot  len=1
+  [ReadOnly, Directory] efi  len=1
+  [ReadOnly, Directory] sources  len=1
+  [ReadOnly] bootmgr  len=413738
+  [ReadOnly] bootmgr.efi  len=1587584
+--- D:\sources list ---
+  [ReadOnly] EI.cfg  lenMB=0
+  [ReadOnly] boot.wim  lenMB=578,9
+  [ReadOnly] install.esd  lenMB=2863,5
+  [ReadOnly] lang.ini  lenMB=0
+  [ReadOnly] setup.exe  lenMB=0,3
+--- D:\sources\sxs explicit test + list ---
+  Test-Path sxs (literal) = False
+  SXS ABSENT. Will need to extract from install.esd/wim instead.
+--- drive mount source (Win32_CDROMDrive / volume) ---
+  cdrom SCSI\CDROM&VEN_NECVMWAR&PROD_VMWARE_SATA_CD01\5&36C0E7D6&0&010000 media=D: vol=W10P_22H2_19045.7058_X64_RU_EN status=OK
+  volume D HealthStatus=Healthy FileSystem=UDF Label=Unknown
+--- done ---

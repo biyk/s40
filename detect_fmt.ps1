@@ -1,0 +1,14 @@
+$f = 'C:\Program Files (x86)\Steam\appcache\appinfo.vdf'
+$b = [System.IO.File]::ReadAllBytes($f)
+Write-Host ('size=' + $b.Length)
+$hex = (($b[0..15]) | ForEach-Object { $_.ToString('X2') }) -join ' '
+Write-Host ('first16=' + $hex)
+$ver = [System.BitConverter]::ToUInt32($b, 0)
+Write-Host ('u32@0=' + $ver)
+$enc = [System.Text.Encoding]::GetEncoding(28591)
+$ascii = $enc.GetString($b)
+Write-Host ('count appid='    + ([regex]::Matches($ascii, 'appid')).Count)
+Write-Host ('count common='   + ([regex]::Matches($ascii, 'common')).Count)
+Write-Host ('count nameNUL='  + ([regex]::Matches($ascii, "name\x00")).Count)
+Write-Host ('count TypeInt='  + ([regex]::Matches($ascii, "\x08type\x00")).Count)
+Write-Host ('count \x00game=' + ([regex]::Matches($ascii, "\x01game\x00")).Count)

@@ -1,0 +1,11 @@
+$ErrorActionPreference = 'SilentlyContinue'
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+$pr = New-Object Security.Principal.WindowsPrincipal($id)
+$isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Write-Host ('User=' + $id.Name)
+Write-Host ('IsAdminRole(elevated)=' + $isAdmin)
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$p = Get-ItemProperty $k
+Write-Host ('EnableLUA(before)=' + $p.EnableLUA)
+Write-Host ('ConsentPromptBehaviorAdmin(before)=' + $p.ConsentPromptBehaviorAdmin)
+Write-Host ('PromptOnSecureDesktop(before)=' + $p.PromptOnSecureDesktop)

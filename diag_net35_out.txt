@@ -1,0 +1,43 @@
+=== DIAG .NET 3.5 ===
+--- suspicious processes ---
+1264   dotnetfx35                start=05.10.2026 12:00:18 cpu=0
+6836   dotnetfx35                start=05.10.2026 11:55:50 cpu=0
+2096   DotNetFx35Client          start=05.10.2026 12:00:16 cpu=0,7
+1908   dotNetFx35setup           start=05.10.2026 12:04:42 cpu=0
+2560   setup                     start=05.10.2026 12:00:18 cpu=0,1
+3464   setup                     start=05.10.2026 12:10:51 cpu=0
+6928   TiWorker                  start= cpu=0
+6588   TrustedInstaller          start= cpu=0
+--- NetFx3 state ---
+ERR: Не удалось задать C:\Users\Name\Desktop\s40 в качестве текущего каталога: Отказано в доступе по пути "C:\Windows\Logs\DISM\".
+--- Windows Update service ---
+AppIDSvc             Stopped      Manual
+BITS                 Stopped      Manual
+CryptSvc             Running      Automatic
+TrustedInstaller     Running      Automatic
+wuauserv             Running      Automatic
+--- WSUS / intranet policy (classic 0x800f081f cause) ---
+KEY absent: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+KEY absent: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU
+--- connectivity tests ---
+ping download.windowsupdate.com   = True
+ping update.microsoft.com         = False
+ping www.google.com               = True
+ping store.steampowered.com       = True
+http https://download.windowsupdate.com/      = ERR Базовое соединение закрыто: Не удалось установить доверительные отношения для защищенного канала SSL/TLS.
+http https://www.google.com/                  = 200
+--- SxS source folder on disk ---
+C:\Windows\Microsoft.NET\Framework\v3.5 exists=False
+sources\sxs exists=False
+drive C= C:\
+drive D= D:\
+--- last CBS / DISM errors ---
+05.10.2026 12:00:41 Сведения: Центр обновления Windows начал скачивать обновление.
+05.10.2026 11:59:18 Сведения: Центр обновления Windows начал скачивать обновление.
+05.10.2026 8:47:04 Сведения: Центр обновления Windows начал скачивать обновление.
+05.10.2026 2:24:35 Ошибка: Ошибка установки: не удается установить следующее обновление из-за ошибки 0x8000FFFF: Обновление функций до Windows 10, версия 22H2.
+05.10.2026 2:24:33 Сведения: Установка начата: ОС Windows начала устанавливать следующее обновление: Обновление функций до Windows 10, версия 22H2
+05.10.2026 2:24:32 Сведения: Установка завершена: следующее обновление было успешно установлено: Broadcom Inc. - System - 9.8.30.0
+05.10.2026 2:24:32 Сведения: Установка начата: ОС Windows начала устанавливать следующее обновление: Broadcom Inc. - System - 9.8.30.0
+05.10.2026 2:24:32 Сведения: Установка завершена: следующее обновление было успешно установлено: Обновление для Windows 10 Version 20H2 для систем на базе процессоров x64 (KB4023057), 04.2023
+--- done ---

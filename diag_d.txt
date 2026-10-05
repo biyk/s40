@@ -1,0 +1,21 @@
+=== CHECK D: ===
+--- disk D: info ---
+D: DriveType=5 FileSystem=UDF VolumeName=W10P_22H2_19045.7058_X64_RU_EN SizeGB=3.4 FreeGB=0
+--- D: root ---
+  boot
+  efi
+  sources
+  bootmgr
+  bootmgr.efi
+--- key install files ---
+D:\setup.exe exists=False
+D:\sources exists=True
+D:\sources\sxs exists=False
+D:\sources\install.wim exists=False
+D:\sources\install.esd exists=True
+D:\sources\install.swm exists=False
+--- sxs folder content (NetFx3 payload) ---
+  D:\sources\sxs MISSING
+--- OS edition match check ---
+online: Windows 10 Home DisplayVersion=20H2 Build=19042 UBR=804
+--- done ---
