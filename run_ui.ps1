@@ -1,9 +1,9 @@
 # run_ui.ps1 - elevated, one-shot launcher for SteamOnceUI.ps1.
 # Startup goal: machine/user session starts -> this script starts -> SteamOnceUI.ps1 starts.
-# No PhpStorm. No infinite supervisor restart. No default ui.rounds=5000.
+# No PhpStorm. No infinite supervisor restart. Default rounds: 5000.
 param(
   [int]$RunSeconds = 0,
-  [int]$Rounds = 1,
+  [int]$Rounds = 5000,
   [string]$TestPhase,
   [string]$Capture,
   [string]$ShowColor,
@@ -89,7 +89,7 @@ Write-Host '--------------------------------'
 
 $splat=@{}
 if($PSBoundParameters.ContainsKey('RunSeconds')){ $splat['RunSeconds']=$RunSeconds }
-if($PSBoundParameters.ContainsKey('Rounds')){    $splat['Rounds']=$Rounds } else { $splat['Rounds']=1 }
+if($PSBoundParameters.ContainsKey('Rounds')){    $splat['Rounds']=$Rounds } else { $splat['Rounds']=5000 }
 if($PSBoundParameters.ContainsKey('TestPhase')){  $splat['TestPhase']=$TestPhase }
 if($PSBoundParameters.ContainsKey('Capture')){    $splat['Capture']=$Capture }
 if($PSBoundParameters.ContainsKey('ShowColor')){  $splat['ShowColor']=$ShowColor }
@@ -115,6 +115,6 @@ if($Shot){           $splat['Shot']=$true }
 $stopFile=Join-Path $root 'data\steam_cycle.stop'
 if(Test-Path -LiteralPath $stopFile){ Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue }
 
-# Default is one round, not ui.rounds=5000.
+# Default is 5000 rounds; elevated mode still prevents [SUPERVISOR] restart-loop.
 & $main @splat
 exit $LASTEXITCODE

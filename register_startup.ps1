@@ -7,7 +7,7 @@ $out=Join-Path $root 'startup_registration.txt'
 
 $action=New-ScheduledTaskAction `
   -Execute 'powershell.exe' `
-  -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Rounds 1' -f $script) `
+  -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Rounds 5000' -f $script) `
   -WorkingDirectory $root
 
 $trigger=New-ScheduledTaskTrigger -AtLogOn -User $user
