@@ -435,7 +435,7 @@ if($ui.run_wait){
 # Steam ЧТО-ТО КАЧАЕТ. appid=2856010 (13.10) круг висел все 1800 с, хотя закачки не было: каталог
 # steamapps\downloading пуст, синей кнопки «УСТАНОВИТЬ» нет, content_log молчит, а манифест уже
 # StateFlags=4. stall_sec тишины подряд = «ждать нечего», выходим сразу (см. Wait-Install).
-$InstallStallSec=90
+$InstallStallSec=300
 if($ui.install_wait -and $null -ne $ui.install_wait.stall_sec){ $InstallStallSec=[int]$ui.install_wait.stall_sec }
 # 23.10: СКОЛЬКО ЖДАТЬ ПРИЗНАКА «Steam ВЗЯЛ УСТАНОВКУ» и КАК отличать кнопку диалога от синего текста
 # страницы. Ставили 45 с на «появление НОВОГО манифеста» - при возобновлении недокачанной установки
@@ -2074,6 +2074,38 @@ function Format-InstallDeadEnd([string]$line,[string]$extra){
   if(Test-EnvFailResult $txt){ return ('envfail: '+$txt) }
   return ('failed: '+$txt)
 }
+function Get-AcfScalar([string]$text,[string]$key){
+  $m=[regex]::Match($text,'"'+[regex]::Escape($key)+'"\s+"([^"]*)"')
+  if($m.Success){ return $m.Groups[1].Value }
+  return ''
+}
+# Real progress snapshot for Wait-Install. Do NOT treat any "AppID..." log line or mtime-only
+# update as progress. A no-update period resets only when actual install state moves.
+function Get-InstallProgressSnapshot([int]$appid){
+  $st=Get-AppManifestState $appid
+  $raw=''
+  if(Test-Path -LiteralPath (AcfPath $appid)){ try{ $raw=Read-AcfText $appid }catch{} }
+  $fresh=Get-StagingFreshness $appid
+  $downloading=$false
+  try{ $downloading=Test-DownloadActive $appid }catch{}
+  $parts=@(
+    ('flags=' + [string]$st.flags),
+    ('size=' + [string]$st.size),
+    ('bytesToDownload=' + (Get-AcfScalar $raw 'BytesToDownload')),
+    ('bytesDownloaded=' + (Get-AcfScalar $raw 'BytesDownloaded')),
+    ('bytesToStage=' + (Get-AcfScalar $raw 'BytesToStage')),
+    ('bytesStaged=' + (Get-AcfScalar $raw 'BytesStaged')),
+    ('stagingSize=' + (Get-AcfScalar $raw 'StagingSize')),
+    ('updateResult=' + (Get-AcfScalar $raw 'UpdateResult')),
+    ('buildid=' + (Get-AcfScalar $raw 'buildid')),
+    ('targetBuildID=' + (Get-AcfScalar $raw 'TargetBuildID')),
+    ('installedDepots=' + (Get-AcfScalar $raw 'InstalledDepots')),
+    ('stagedDepots=' + (Get-AcfScalar $raw 'StagedDepots')),
+    ('freshDir=' + [string]$fresh.dir)
+  )
+  $signature=($parts -join '|')
+  return @{ signature=$signature; active=$downloading; stateFlags=[string]$st.flags; fresh=$fresh; size=[int64]$st.size; bytesDownloaded=(Get-AcfScalar $raw 'BytesDownloaded'); bytesStaged=(Get-AcfScalar $raw 'BytesStaged') }
+}
 function Wait-Install([int]$appid,[int]$timeoutSec){
   $start=(Get-Date)
   $fromLen=if(Test-Path $contentLog){(Get-Item $contentLog).Length}else{0}
@@ -2085,7 +2117,7 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
   $ours=@([string]$appid)
   foreach($o in @(Get-ProductAppids $appid)){ $ours+=[string]$o }
   $oursRx='AppID '+(($ours | Select-Object -Unique) -join '|')+'\b'
-  $markLen=$fromLen; $lastAct=(Get-Date); $lastFlags=[string](Get-AppManifestState $appid).flags
+  $markLen=$fromLen; $lastAct=(Get-Date); $lastFlags=[string](Get-AppManifestState $appid).flags; $lastProgressSig=$null
   while(((Get-Date)-$start).TotalSeconds -lt $timeoutSec){
     if(Test-Installed $appid){ return 'installed' }
     $sawOurs=$false
@@ -2102,9 +2134,13 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
     $cur=[int64]0; if(Test-Path $contentLog){ try{ $cur=[int64](Get-Item $contentLog).Length }catch{} }
     $flagsNow=[string](Get-AppManifestState $appid).flags
     $fresh=Get-StagingFreshness $appid
-    if($sawOurs -or $flagsNow -ne $lastFlags -or ($fresh.ageSec -ge 0 -and $fresh.ageSec -le $DlFreshSec)){
-      $markLen=$cur; $lastFlags=$flagsNow; $lastAct=(Get-Date)
-    } elseif(((Get-Date)-$lastAct).TotalSeconds -ge $InstallStallSec){
+    # РЕАЛЬНЫЙ снимок прогресса установки (StateFlags + размеры байтов + свежесть staging-файлов +
+    # факт активной закачки). Сигнатура = снимок состояния: изменился ли хоть байт качанного/стейджированного
+    # контента - значит Steam реально двигается, и ждать «тишины» не надо.
+    $snap=Get-InstallProgressSnapshot $appid
+    $act=($sawOurs -or $flagsNow -ne $lastFlags -or $snap.active -or ($fresh.ageSec -ge 0 -and $fresh.ageSec -le $DlFreshSec) -or ($snap.signature -ne $lastProgressSig))
+    if($act){ $markLen=$cur; $lastFlags=$flagsNow; $lastAct=(Get-Date); $lastProgressSig=$snap.signature }
+    if(-not $act -and ((Get-Date)-$lastAct).TotalSeconds -ge $InstallStallSec){
       $stage=if($fresh.ageSec -lt 0){ 'downloading пуст' }else{ 'downloading\'+(Split-Path $fresh.dir -Leaf)+' молчит '+$fresh.ageSec+' с' }
       $word=''
       $sr=Get-LastScheduleResult $appid
