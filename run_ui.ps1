@@ -1,9 +1,32 @@
-# run_ui.ps1 - elevated, one-shot launcher for SteamOnceUI.ps1.
-# Startup goal: machine/user session starts -> this script starts -> SteamOnceUI.ps1 starts.
-# No PhpStorm. No infinite supervisor restart. Default rounds: 5000.
+# run_ui.ps1 - launcher for the UI-driven Steam40k pass (run it in YOUR OWN terminal window).
+#
+# THIS FILE IS ASCII ON PURPOSE (13.10). The IDE strips the UTF-8 BOM from every .ps1 it re-saves,
+# and a Cyrillic script without a BOM does not even PARSE (AGENTS.md item 1) - the operator's very
+# first run today died on "Unexpected token )" in this launcher. An entry point must survive that,
+# so: (1) no Cyrillic literals here, the banner strings come from steam_config.json -> ui.launcher
+# (read with -Encoding UTF8), and (2) add_bom.ps1 is run FIRST and re-adds the BOM to every script
+# that needs one, including SteamOnceUI.ps1 that we are about to launch.
+#
+# Usage:
+#   .\run_ui.ps1                 default: rounds loop (ui.rounds, 50 now), 1 round = 1 game
+#   .\run_ui.ps1 -Rounds 50      run exactly 50 rounds (install -> run -> kill -> delete), pause between
+#   .\run_ui.ps1 -Rounds 1       exactly one game
+#   .\run_ui.ps1 -NavOnly        stop after navigation (steps 1-4)
+#   .\run_ui.ps1 -InstallProbe   stop after install-dialog/appid discovery, then clean up
+#   .\run_ui.ps1 -RunSeconds 30  custom run time
+#   .\run_ui.ps1 -FixLaunch 3071220  repair a broken exe path (Steam: "missing executable") and relaunch
+#   .\run_ui.ps1 -ShotDlg            show the separate Steam dialog windows + where it would click (no clicks)
+#   .\run_ui.ps1 -SteamDlg           press the affirmative button of every separate Steam dialog window
+#   .\run_ui.ps1 -DiskNow            report free space + what the cycle could clean (NO deletion)
+#   .\run_ui.ps1 -TrimNow [-Deep]    clean Steam caches while Steam is alive (part of it stays locked;
+#                                    the full effect is disk_trim.ps1 -Do -StopSteam with Steam closed)
+# Everything is printed live to this console AND saved to data\steam_ui_once_log.txt.
+# NOTE: SteamOnceUI.ps1 needs ADMINISTRATOR rights (clicks into the elevated "Windows Components"
+# dialog are dropped by Windows otherwise) - it silently re-launches itself elevated, so the live
+# output moves to that new console window; data\steam_ui_once_log.txt stays the source of truth.
 param(
   [int]$RunSeconds = 0,
-  [int]$Rounds = 5000,
+  [int]$Rounds = 0,
   [string]$TestPhase,
   [string]$Capture,
   [string]$ShowColor,
@@ -21,48 +44,19 @@ param(
   [switch]$DiskNow,
   [switch]$TrimNow,
   [switch]$Deep,
-  [switch]$Shot,
-  [switch]$StartupRelaunched
+  [switch]$Shot
 )
-
 $ErrorActionPreference='Stop'
+$host.UI.RawUI.WindowTitle='Steam40k UI pass'
 $root=$PSScriptRoot
-if(-not $root){ $root=Split-Path -Parent $MyInvocation.MyCommand.Path }
-try { $host.UI.RawUI.WindowTitle='Steam40k UI pass' } catch { }
-
-function Test-IsAdmin {
-  $idCur=[Security.Principal.WindowsIdentity]::GetCurrent()
-  return (New-Object Security.Principal.WindowsPrincipal($idCur)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-
-# If started non-elevated (including ordinary PowerShell for an admin user),
-# re-launch THIS script once elevated. Do not let SteamOnceUI.ps1 start its
-# restart supervisor from a non-elevated parent. -StartupRelaunched prevents loops.
-if(-not (Test-IsAdmin)){
-  if($StartupRelaunched){
-    throw 'run_ui.ps1: elevation failed; refusing to re-launch again. Start PowerShell as Administrator or use scheduled task with highest privileges.'
-  }
-  $elArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-StartupRelaunched')
-  foreach($k in $PSBoundParameters.Keys){
-    if($k -eq 'StartupRelaunched'){ continue }
-    $v=$PSBoundParameters[$k]
-    if($v -is [switch]){ if($v.IsPresent){ $elArgs+=('-'+$k) } }
-    else { $val=[string]$v; if($val -match '\s'){ $val='"'+$val+'"' }; $elArgs+=('-'+$k); $elArgs+=$val }
-  }
-  Start-Process -FilePath 'powershell.exe' -Verb RunAs -WorkingDirectory $root -ArgumentList $elArgs
-  exit 0
-}
-
-# heal BOM first, as before
+# ---- 1) heal the BOM before anything can fail on it (AGENTS.md item 1) ----
 $heal=Join-Path $root 'add_bom.ps1'
 if(Test-Path -LiteralPath $heal){
-  try { & $heal | Out-Null } catch { Write-Host ('add_bom.ps1 failed: '+$_.Exception.Message) }
+  try{ & $heal | Out-Null } catch { Write-Host ('add_bom.ps1 failed: '+$_.Exception.Message) }
 }
-
 $main=Join-Path $root 'SteamOnceUI.ps1'
-if(-not (Test-Path -LiteralPath $main)){ Write-Host ('MAIN SCRIPT NOT FOUND: '+$main); exit 1 }
-
-# refuse to start a script the parser cannot read
+if(-not(Test-Path -LiteralPath $main)){ Write-Host ('MAIN SCRIPT NOT FOUND: '+$main); exit 1 }
+# refuse to start a script the parser cannot even read - better here than a cryptic child crash
 $errs=$null
 [void][System.Management.Automation.Language.Parser]::ParseFile($main,[ref]$null,[ref]$errs)
 if(@($errs).Count -gt 0){
@@ -70,7 +64,7 @@ if(@($errs).Count -gt 0){
   Write-Host 'run add_bom.ps1 and _check.ps1, then start again'
   exit 1
 }
-
+# ---- 2) banner (Russian strings live in steam_config.json, this file stays ASCII) ----
 $msg=@{ title='=== Steam40k: UI pass ==='; focus='Steam takes the focus. Do NOT click other windows during the pass.'; log='log: '; shots='error shots: ' }
 try{
   $j=Get-Content (Join-Path $root 'steam_config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -86,10 +80,10 @@ Write-Host $msg.focus
 Write-Host ($msg.log+(Join-Path $root 'data\steam_ui_once_log.txt'))
 Write-Host ($msg.shots+(Join-Path $root 'data\shots'))
 Write-Host '--------------------------------'
-
+# NAMED (hashtable) splatting: array splatting would pass values positionally and bind them wrong.
 $splat=@{}
 if($PSBoundParameters.ContainsKey('RunSeconds')){ $splat['RunSeconds']=$RunSeconds }
-if($PSBoundParameters.ContainsKey('Rounds')){    $splat['Rounds']=$Rounds } else { $splat['Rounds']=5000 }
+if($PSBoundParameters.ContainsKey('Rounds')){    $splat['Rounds']=$Rounds }
 if($PSBoundParameters.ContainsKey('TestPhase')){  $splat['TestPhase']=$TestPhase }
 if($PSBoundParameters.ContainsKey('Capture')){    $splat['Capture']=$Capture }
 if($PSBoundParameters.ContainsKey('ShowColor')){  $splat['ShowColor']=$ShowColor }
@@ -108,13 +102,5 @@ if($DiskNow){        $splat['DiskNow']=$true }
 if($TrimNow){        $splat['TrimNow']=$true }
 if($Deep){           $splat['Deep']=$true }
 if($Shot){           $splat['Shot']=$true }
-
-# We are elevated here, so SteamOnceUI.ps1 skips its non-elevated
-# re-launch/supervisor block. That block would normally remove a stale stop
-# file; since we bypass it, clear data\steam_cycle.stop ourselves.
-$stopFile=Join-Path $root 'data\steam_cycle.stop'
-if(Test-Path -LiteralPath $stopFile){ Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue }
-
-# Default is 5000 rounds; elevated mode still prevents [SUPERVISOR] restart-loop.
 & $main @splat
 exit $LASTEXITCODE

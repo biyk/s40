@@ -18,10 +18,19 @@ $principal=New-ScheduledTaskPrincipal `
   -LogonType Interactive `
   -RunLevel Highest
 
+# NOTE (01.12): the old default settings had DisallowStartIfOnBatteries=True / StopIfGoingOnBatteries=True
+# (Register-ScheduledTask sets them silently) - a task in that state is skipped on any machine that
+# reports a battery, and on a VM it is one more silent "the autostart did nothing" reason. Turned off
+# explicitly. RestartCount is a safety net for a CRASH (exit code != 0); a graceful stop exits 0, so
+# killcycle.ps1 keeps working and nothing resurrects the cycle behind the operator's back.
 $settings=New-ScheduledTaskSettingsSet `
   -MultipleInstances IgnoreNew `
   -ExecutionTimeLimit ([TimeSpan]::Zero) `
-  -StartWhenAvailable
+  -StartWhenAvailable `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -RestartCount 3 `
+  -RestartInterval (New-TimeSpan -Minutes 5)
 
 Register-ScheduledTask `
   -TaskName $taskName `
@@ -49,6 +58,9 @@ $lines += ('ACTION_ARGUMENTS=' + ($task.Actions | ForEach-Object { $_.Arguments 
 $lines += ('ACTION_WORKING_DIRECTORY=' + ($task.Actions | ForEach-Object { $_.WorkingDirectory } | Out-String).Trim())
 $lines += ('MULTIPLE_INSTANCES=' + $task.Settings.MultipleInstances)
 $lines += ('EXECUTION_TIME_LIMIT=' + $task.Settings.ExecutionTimeLimit)
+$lines += ('DISALLOW_START_IF_ON_BATTERIES=' + $task.Settings.DisallowStartIfOnBatteries)
+$lines += ('STOP_IF_GOING_ON_BATTERIES=' + $task.Settings.StopIfGoingOnBatteries)
+$lines += ('RESTART_COUNT=' + $task.Settings.RestartCount + ' / ' + $task.Settings.RestartInterval)
 $lines += ('LAST_TASK_RESULT=' + $info.LastTaskResult)
 $lines += ('SCRIPT_PARSE_ERRORS=' + @($errs).Count)
 $lines += ('SCRIPT=' + $script)

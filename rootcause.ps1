@@ -1,4 +1,4 @@
-$log='C:\Users\Public\steam_agent_log.txt'
+﻿$log='C:\Users\Public\steam_agent_log.txt'
 function Log($m){ "$((Get-Date -Format s))  $m"|Out-File $log -Append -Encoding utf8; Write-Host $m }
 Log '=== INSTALL ATTEMPT appid=3609170 (game **) — ROOT CAUSE ==='
 Log 'UI: install dialog size=0 B; after Install -> "Oshibka zagruzki" (download error), reproducible (retry same).'

@@ -7,10 +7,13 @@ function Chk($f){
   if($e.Count -eq 0){ 'PARSE OK   '+(Split-Path $f -Leaf) }
   else { $e | ForEach-Object { 'PARSE ERR '+(Split-Path $f -Leaf)+' line '+$_.Extent.StartLineNumber+': '+$_.Message } }
 }
-Chk (Join-Path $root 'SteamOnceUI.ps1')
-Chk (Join-Path $root 'run_ui.ps1')
-foreach($n in 'stray_win.ps1','probe_procs.ps1','probe_newwin.ps1','probe_uninst.ps1','probe_eula.ps1','probe_crash.ps1','tail_steam.ps1','probe_elev.ps1','probe_elev_child.ps1','blue_btn.ps1','test_btn.ps1','regress.ps1','crop_ref.ps1','ls_shots.ps1','add_bom.ps1'){
-  Chk (Join-Path $root $n)
+# PARSE GUARD - auto-discovery, same reasoning as add_bom.ps1 (13.10): a hand-kept list silently
+# forgets every new script, and the operator learns about the syntax error first. The three critical
+# files are checked FIRST so the important verdicts are on top of the output.
+foreach($n in 'SteamOnceUI.ps1','run_ui.ps1','add_bom.ps1'){ Chk (Join-Path $root $n) }
+foreach($f in (Get-ChildItem $root -Filter *.ps1 -File | Sort-Object Name)){
+  if($f.Name -in @('SteamOnceUI.ps1','run_ui.ps1','add_bom.ps1')){ continue }
+  Chk $f.FullName
 }
 try{ $null=Get-Content (Join-Path $root 'steam_config.json') -Raw -Encoding UTF8 | ConvertFrom-Json; 'JSON OK' }
 catch{ 'JSON ERR: '+$_.Exception.Message }
@@ -26,3 +29,14 @@ foreach($f in (Get-ChildItem $root -Filter *.ps1 -File)){
 }
 if($bad.Count -eq 0){ 'ENCODING OK (every Cyrillic script has a BOM)' }
 else { 'ENCODING WARN - add BOM (add_bom.ps1): '+($bad -join ', ') }
+# ENTRY-POINT GUARD: run_ui.ps1 / add_bom.ps1 / _check.ps1 must stay PURE ASCII on purpose. The IDE
+# strips the BOM from every .ps1 it re-saves, and a Cyrillic launcher without BOM does not even parse
+# (13.10: the operator's run died in run_ui.ps1 line 47). An ASCII entry point survives it and then
+# heals the BOM of everything else before starting the cycle.
+foreach($n in 'run_ui.ps1','add_bom.ps1','_check.ps1'){
+  $p=Join-Path $root $n
+  if(-not(Test-Path $p)){ 'MISSING: '+$n; continue }
+  $b=[System.IO.File]::ReadAllBytes($p); $na=$false
+  for($i=0;$i -lt $b.Length;$i++){ if($b[$i] -gt 127){ $na=$true; break } }
+  if($na){ 'ASCII GUARD FAIL (entry point must be Cyrillic-free): '+$n } else { 'ASCII OK   '+$n }
+}

@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+﻿Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 Add-Type @"
 using System;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
 public class CW{

@@ -15,3 +15,28 @@ data/steam_cycle_state.json
 
 # Dump of probe_newwin.ps1 (window list), regenerated on every investigation
 data/newwin.txt
+
+# One-shot diagnostic dumps written by the q_*.ps1 / _w_* investigation tools. They are
+# regenerated on every probe, so they are pure noise in `git status` / diffs; the durable
+# conclusions are written to working.md instead.
+_diag_*.txt
+_seg_*.txt
+_w_*.txt
+q_dump_range_out.txt
+q_glog_out*.txt
+data/shots/*
+
+# Rotated copies of the cycle log (SteamOnceUI rotates data\steam_ui_once_log.txt by size,
+# ui.log_max_mb) - each one can be tens of MB, and the live log is already ignored above.
+data/steam_ui_once_log_*.txt
+
+# Generated reports / one-off test dumps: rewritten by their tools on every run.
+startup_registration.txt
+data/disk_trim_log.txt
+data/test_*.txt
+
+# Editor/agent backups of big scripts - git history is the real backup.
+*.bak
+
+# Local agent workspace (memory notes, session state) - not part of the automation.
+.workbuddy-ai/

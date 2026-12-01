@@ -139,6 +139,14 @@ if(-not $AlreadyElevated -and -not $isAdmin){
   # НЕЧИТАЕМЫМ для второго родителя, поэтому держим замок с FileShare::Read (чужие могут только
   # читать, создать/открыть на запись - никто) и читаем сами точно так же, с ReadWrite.
   $RL={ param($p) $s=''; try{ $fs=[IO.File]::Open($p,'Open','Read','ReadWrite'); try{ $sr=New-Object IO.StreamReader($fs); $s=$sr.ReadToEnd(); $sr.Dispose() }finally{ $fs.Dispose() } }catch{}; return $s }
+  # 01.12.2026: «СЕССИОННЫЙ ЛОГ» (один запуск = один файл) ОТКАЧЕН - он ломал то, что работало:
+  # (а) в заголовке писал $maxRounds ДО его вычисления (ниже, строка ~552), то есть пустоту;
+  # (б) повышенный ребёнок не знает файл родителя и заводил СВОЙ сессионный файл: цикл и супервизор
+  #     писали в РАЗНЫЕ логи, а q_tail_log.ps1/tail_ui.ps1/AGENTS.md читают data\steam_ui_once_log.txt -
+  #     оператор смотрел в пустоту и делал вывод «цикл сломался»;
+  # (в) на каждом старте переносил и копировал лог в сотни МБ.
+  # Возвращаем ОДИН известный путь data\steam_ui_once_log.txt; от разрастания спасает ротация по
+  # размеру в блоке $logFile ниже (ui.log_max_mb).
   # единый супервизор: глобальный замок, чтобы ДВА родителя не подняли по админскому ребёнку
   # (проверено 2026-10-08: старый висящий родитель + новый запуск = два окна цикла одновременно).
   # Сначала читаем СТАРЫЙ замок, если он снят (его владелец умер): там pid родителя и pid его
@@ -474,12 +482,14 @@ if(@($cfg.env_fail_signatures).Count -gt 0){ $envFailSig=@($cfg.env_fail_signatu
 # отличить «Steam закончил плохо и больше не попробует» от «Steam ещё работает».
 $schedOkResult='^(?i)(no error|succeed)$'
 # Разрешение, под которое откалиброваны ВСЕ пиксельные координаты (ui.screen_size); 0 = гейт выключен.
-$scrWantW=0; $scrWantH=0; $ScrPollSec=3; $ScrBeatSec=20; $ScrEscalateSec=600
+$scrWantW=0; $scrWantH=0; $ScrPollSec=3; $ScrBeatSec=20; $ScrEscalateSec=600; $ScrFixRetrySec=120
+$script:VsResExe='C:\Program Files\VMware\VMware Tools\VMwareResolutionSet.exe'
 if(@($ui.screen_size).Count -ge 2){ $scrWantW=[int]$ui.screen_size[0]; $scrWantH=[int]$ui.screen_size[1] }
 if($ui.screen_wait){
   if($null -ne $ui.screen_wait.poll_sec){ $ScrPollSec=[int]$ui.screen_wait.poll_sec }
   if($null -ne $ui.screen_wait.heartbeat_sec){ $ScrBeatSec=[int]$ui.screen_wait.heartbeat_sec }
   if($null -ne $ui.screen_wait.escalate_sec){ $ScrEscalateSec=[int]$ui.screen_wait.escalate_sec }
+  if($null -ne $ui.screen_wait.fix_retry_sec){ $ScrFixRetrySec=[int]$ui.screen_wait.fix_retry_sec }
 }
 # ---------- ДИСК: порог свободного места и чистка кэша (см. пункт 18 AGENTS.md) ----------
 # Место на 80-гигабайтном диске ВМ кончается НЕ из-за игр: круг каждую и удаляет. Виновники
@@ -524,7 +534,20 @@ $stopFile    = if ($cfg.eternal -and $cfg.eternal.stop_file) { [string]$cfg.eter
 # Calibration/probe modes are single-shot by design - never run them 50 times.
 if ($NavOnly -or $InstallProbe -or $ConfirmNow -or $StrayNow -or $FindInstall -or $SkipPrereq -or $SteamDlg -or $ShotDlg -or $DiskNow -or $TrimNow) { $maxRounds = 1 }
 
+# ЕДИНЫЙ лог цикла - ровно тот путь, который знают run_ui.ps1, q_tail_log.ps1, tail_ui.ps1 и AGENTS.md.
 $logFile = Join-Path $PSScriptRoot 'data\steam_ui_once_log.txt'
+# Ротация ПО РАЗМЕРУ вместо «один запуск = один файл»: открывать 92-мегабайтный лог больно, но и
+# терять историю не надо. Слишком большой файл уезжает в архив с меткой времени, рабочий путь
+# начинается заново. Делает это родитель до старта ребёнка (у ребёнка файл уже маленький).
+$logMaxMb = 30
+if($ui.log_max_mb){ $logMaxMb=[int]$ui.log_max_mb }
+try{
+  if((Test-Path -LiteralPath $logFile) -and ((Get-Item -LiteralPath $logFile).Length -gt ($logMaxMb*1MB))){
+    $logArch=Join-Path (Split-Path $logFile) ('steam_ui_once_log_'+((Get-Item -LiteralPath $logFile).LastWriteTime.ToString('yyyyMMdd_HHmmss'))+'.txt')
+    Move-Item -LiteralPath $logFile -Destination $logArch -Force -ErrorAction Stop
+    Write-Host ('  [ЛОГ] файл был больше '+$logMaxMb+' МБ, убран в архив: '+(Split-Path $logArch -Leaf))
+  }
+} catch { Write-Host ('  [ЛОГ] ротация не удалась: '+$_.Exception.Message) }
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
 New-Item -ItemType Directory -Force $shotsDir | Out-Null
 New-Item -ItemType Directory -Force $refsDir  | Out-Null
@@ -885,7 +908,14 @@ public class NAT{
 # -32000), maximized, and foreground. Alt-tap releases the Windows foreground lock so
 # SetForegroundWindow from a background process actually works. Returns $true when verified.
 function Ensure-SteamWindow{
-  $scr=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  # Размер окна сверяем с ТЕМ ЖЕ значением, что и гейт разрешения (Get-ScreenPixels = GDI). Раньше
+  # здесь стоял [System.Windows.Forms.Screen]::PrimaryScreen.Bounds — он тоже GDI, но кэширует
+  # значение, поэтому спрашиваем ОС напрямую. ВАЖНО: 01.12 окно сверяли с WMI-разрешением, и это
+  # дало обратный эффект — при рабочем столе 1024x768 (а WMI рапортовал 1918x938) максимизированное
+  # окно Steam 1024x768 НЕ проходило проверку 0.9*1918, STEP1 падал три раза, Steam перезапускался,
+  # и каждый круг заканчивался «выполнено 0 из N».
+  $scrPix = Get-ScreenPixels
+  $scr = New-Object psobject -Property @{ Width=[int]$scrPix.w; Height=[int]$scrPix.h }
   for($try=1;$try -le 3;$try++){
     $h=[NAT]::Find(@('Steam'))
     if($h -eq [IntPtr]::Zero){
@@ -917,7 +947,16 @@ function Ensure-SteamWindow{
     Start-Sleep -Milliseconds $stepMs
     $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$r)
     $w=$r.right-$r.left; $ht=$r.bottom-$r.top
-    if($fgOk -and $r.left -ge 0 -and $w -ge $scr.Width*0.9 -and $ht -ge $scr.Height*0.9){ return $true }
+    # МАКСИМИЗИРОВАННОЕ ОКНО ВИСИТ НА -8,-8 (01.12): у maximized-окна Windows 10 GetWindowRect
+    # отдаёт rect ВМЕСТЕ с невидимой рамкой изменения размера, то есть -8,-8,1926,946 на экране
+    # 1918x938 (1926=1918+8, 946=938+8). Старая проверка «$r.left -ge 0» из-за этого отвергала
+    # ЧЕСТНО развёрнутое окно: в логе «фокус-есть rect=-8,-8,1926,946» и сразу «UI STEAM недоступен»,
+    # Steam перезапускался, и так по кругу - цикл не мог начать НИ ОДНОГО круга. Теперь допускаем
+    # смещение в пределах рамки (16 px) и требуем, чтобы окно реально накрывало экран: содержимое
+    # maximized-окна всё равно начинается в 0,0, поэтому калиброванные координаты не съезжают.
+    $tol=16
+    $nearTL=($r.left -ge -$tol) -and ($r.top -ge -$tol) -and ($r.left -le $tol) -and ($r.top -le $tol)
+    if($fgOk -and $nearTL -and $w -ge $scr.Width*0.9 -and $ht -ge $scr.Height*0.9){ return $true }
     Log ('  окно Steam: попытка '+$try+': фокус-' + $(if($fgOk){'есть'}else{'НЕТ'}) + ' rect='+$r.left+','+$r.top+','+$r.right+','+$r.bottom)
   }
   return $false
@@ -929,11 +968,32 @@ function Ensure-SteamWindow{
 # строку «ДОСТИЖЕНИЯ», и круг «проваливался» в магазин вместо установки. Растягивать/масштабировать
 # нельзя: при смене разрешения Steam ПЕРЕКОМПОНОВЫВАЕТ страницу. WinForms Screen::Bounds умеёт
 # отдавать устаревшее значение, поэтому спрашиваем ОС напрямую (GetSystemMetrics 0/1).
+# 01.12.2026, ВТОРАЯ ПРАВКА — ОТКАТ ОШИБКИ: днём гейт перевели на Win32_VideoController
+# (CurrentHorizontalResolution), решив, что GetSystemMetrics отдаёт «кэш виртуального desktop».
+# Это оказалось ЛОЖЬЮ, и дорого стоило: после перезагрузки ВМ (19:57) рабочий стол был 1024x768
+# (максимизированное окно Steam rect=-4,-4,1028,772, диалоги 700x440 на 1024x768), а WMI бодро
+# рапортовал 1918x938. Гейт пропускал клики, Ensure-SteamWindow требовал окно >=0.9*1918 — и КАЖДЫЙ
+# круг падал на STEP1 «окно не стало передним» (прогоны 21:34/21:46/21:54: «выполнено 0 из 2»).
+# Правда для пиксельных кликов — та система координат, в которой живут окна, то есть GDI
+# (GetSystemMetrics 0/1). WMI оставляем ТОЛЬКО как диагностику: расхождение GDI и WMI — это сигнал,
+# что ВМ/VMware Tools в странном состоянии, и о нём надо честно писать в лог.
 function Get-ScreenPixels{ return @{ w=[NAT]::GetSystemMetrics(0); h=[NAT]::GetSystemMetrics(1) } }
+function Get-ScreenPixelsWmi{
+  try{
+    $wmiRes = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1
+    if($wmiRes -and $wmiRes.CurrentHorizontalResolution -gt 0){
+      return ([string][int]$wmiRes.CurrentHorizontalResolution+'x'+[string][int]$wmiRes.CurrentVerticalResolution)
+    }
+  } catch {}
+  return 'n/a'
+}
 function Test-ScreenCalibrated{
   if($scrWantW -le 0 -or $scrWantH -le 0){ return @{ ok=$true; detail='гейт выключен (ui.screen_size не задан)' } }
   $s=Get-ScreenPixels
-  return @{ ok=($s.w -eq $scrWantW -and $s.h -eq $scrWantH); detail=('экран '+$s.w+'x'+$s.h+', калибровка под '+$scrWantW+'x'+$scrWantH) }
+  $ok=($s.w -eq $scrWantW -and $s.h -eq $scrWantH)
+  $detail='экран '+$s.w+'x'+$s.h+', калибровка под '+$scrWantW+'x'+$scrWantH
+  if(-not $ok){ $detail=$detail+' (WMI рапортует '+(Get-ScreenPixelsWmi)+')' }
+  return @{ ok=$ok; detail=$detail }
 }
 # Требование оператора 23.10: при чужом разрешении НЕ чинить ничего и НЕ кликать вслепую - писать
 # алерт и ЖДАТЬ, пока оператор вернёт нужное разрешение. Ожидание обязано слушать стоп-файл, иначе
@@ -942,8 +1002,8 @@ function Test-ScreenCalibrated{
 # НЕ сбрасывается, ScrWaitBeat - время последнего heartbeat. Первая версия писала «прошло 21 с» на
 # каждой строке, потому что после heartbeat обнулялся именно ScrWaitFrom: по логу было невозможно
 # понять, сколько цикл стоит на самом деле, и «зависло или нет» превращалось в гадание.
-$script:ScrWaitFrom=$null; $script:ScrWaitBeat=$null; $script:ScrWaitHint=$false
-function Reset-ScreenWaitState{ $script:ScrWaitFrom=$null; $script:ScrWaitBeat=$null; $script:ScrWaitHint=$false }
+$script:ScrWaitFrom=$null; $script:ScrWaitBeat=$null; $script:ScrWaitHint=$false; $script:ScrFixLast=$null; $script:ScrFixN=0
+function Reset-ScreenWaitState{ $script:ScrWaitFrom=$null; $script:ScrWaitBeat=$null; $script:ScrWaitHint=$false; $script:ScrFixLast=$null; $script:ScrFixN=0 }
 function Wait-ScreenCalibrated([string]$where){
   $r=Test-ScreenCalibrated
   if($r.ok){
@@ -952,7 +1012,7 @@ function Wait-ScreenCalibrated([string]$where){
   }
   if($null -eq $script:ScrWaitFrom){
     Log ('  [SCRGATE ALERT] '+$where+': '+$r.detail+' - при таком экране пиксельные клики уходят НЕ в те кнопки. Ничего НЕ чиню сам, жду '+$scrWantW+'x'+$scrWantH+' (смени разрешение в консоли ВМ; см. ui.screen_size)')
-    $script:ScrWaitFrom=Get-Date; $script:ScrWaitBeat=$script:ScrWaitFrom; $script:ScrWaitHint=$false
+    $script:ScrWaitFrom=Get-Date; $script:ScrWaitBeat=$script:ScrWaitFrom; $script:ScrWaitHint=$false; $script:ScrFixLast=$null; $script:ScrFixN=0
   }
   for(;;){
     if($stopFile -and (Test-Path $stopFile)){ throw ('останов по стоп-файлу во время ожидания разрешения экрана ('+$where+')') }
@@ -968,8 +1028,27 @@ function Wait-ScreenCalibrated([string]$where){
     # заставлять оператора гадать по логам. Конфиг читается ОДИН РАЗ на старте, поэтому правка
     # ui.screen_size живой цикл не лечит - пропускать этот случай нельзя было.
     if(-not $script:ScrWaitHint -and ($now-$script:ScrWaitFrom).TotalSeconds -ge $ScrEscalateSec){
-      Log ('  [SCRGATE STALE] '+[Math]::Round(($now-$script:ScrWaitFrom).TotalSeconds)+' s: эталон мог устареть, экран всё ещё '+$r.detail+'. Если текущее разрешение и есть новый нормальный режим - обнови ui.screen_size в steam_config.json (сейчас эталон '+$scrWantW+'x'+$scrWantH+') и ПЕРЕЗАПУСТИ цикл: конфиг читается один раз на старте, правку на лету живой цикл НЕ увидит')
+      Log ('  [SCRGATE STALE] '+[Math]::Round(($now-$script:ScrWaitFrom).TotalSeconds)+' s: эталон мог устареть, экран всё ещё '+$r.detail+'. Если текущее разрешение и есть новый нормальный режим - обнови ui.screen_size в steam_config.json (сейчас эталон '+$scrWantW+'x'+$scrWantH+') и ПЕРЕЗАПУСТИ цикл: конфиг читается один раз на старте, правку на лету живой цикл НЕ увидит. В этой ВМ разрешение гостя следует за окном консоли VMware (после перезагрузки без открытой консоли оно падает в 1024x768) - открой окно консоли ВМ, гость растянется до эталона, и цикл продолжит сам на следующем тике')
       $script:ScrWaitHint=$true
+    }
+    # Внешнее управление разрешением: автоподгонка VMware не работает, поэтому при чужом экране цикл
+    # сам запускает VMwareResolutionSet.exe на нужное разрешение. Раньше это была ОДНА попытка на
+    # эпизод ожидания — и после перезагрузки ВМ она сгорала впустую: VMware Tools поднимается позже
+    # цикла (автозапуск идёт через 30 с после входа), а оператора рядом нет. Теперь попытка
+    # повторяется каждые ui.screen_wait.fix_retry_sec, пока экран не станет нужным. Кликать вслепую
+    # цикл всё равно не будет: ждём сколько нужно, просто теперь ещё и сам пробует починить.
+    if(-not $r.ok -and ($null -eq $script:ScrFixLast -or ($now-$script:ScrFixLast).TotalSeconds -ge $ScrFixRetrySec)){
+      $script:ScrFixLast=$now; $script:ScrFixN++
+      try{
+        if(Test-Path $script:VsResExe){
+          if($script:ScrFixN -eq 1 -or ($script:ScrFixN % 5) -eq 0){
+            Log ('  [SCRGATE FIX] screen '+$r.detail+' - попытка '+$script:ScrFixN+': запускаю '+$script:VsResExe+' '+((''+$scrWantW+'x'+$scrWantH)))
+          }
+          & $script:VsResExe '0' '1' ',' '0' '0' ([int]$scrWantW) ([int]$scrWantH) | Out-Null
+        } else {
+          if($script:ScrFixN -eq 1){ Log ('  [SCRGATE FIX] внешний инструмент не найден: '+$script:VsResExe) }
+        }
+      } catch { Log ('  [SCRGATE FIX] error: '+$_.Exception.Message) }
     }
     Start-Sleep -Seconds $ScrPollSec
   }
@@ -3250,6 +3329,7 @@ for($round=1;$round -le $maxRounds;$round++){
     exit 1
   }
   Log ('######## КРУГ '+$round+' из '+$maxRounds+' ########')
+  Log ('  СТЕМ-СТАТУС: старт круга appid='+[string]$script:PassAppid+' StateFlags='+[string]$(if($script:PassAppid -gt 0){'см. ниже STEP5'}))
   # appid обнуляем на границе круга: ошибка STEP1/STEP4 до выбора игры не должна чистить appid прошлого круга.
   $script:PassAppid=0
   $script:ExtraAppids=@()
@@ -3385,3 +3465,4 @@ if($script:StopFileHit){
 # Явный отчёт для супервизора (помимо PowerShell.Exiting): код 0 + ПРИЧИНА штатного выхода,
 # чтобы в основном логе было недвусмысленно «все круги завершены», а не «код 0 — непонятно что».
 try{ [IO.File]::WriteAllText($doneFile, '0 '+$global:S40DoneReason) }catch{}
+

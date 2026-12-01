@@ -70,7 +70,8 @@ function Add-Skip([int]$appid,[string]$name,[string]$reason){
 
 function Get-AppManifestState([int]$appid){
   if(-not (Test-Path (AcfPath $appid))){ return @{ exists=$false; flags=-1; size=0 } }
-  $c = Get-Content (AcfPath $appid) -Raw
+  # ACF is UTF-8 without BOM - read it as UTF8 or a non-ASCII installdir becomes mojibake
+  $c = Get-Content (AcfPath $appid) -Raw -Encoding UTF8
   $mfl = [regex]::Match($c,'"StateFlags"\s+"(\d+)"')
   $msz = [regex]::Match($c,'"SizeOnDisk"\s+"(\d+)"')
   $flags = if($mfl.Success){ [int]$mfl.Groups[1].Value } else { -1 }
@@ -161,7 +162,7 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
 
 function Get-GameProc([int]$appid){
   if(-not (Test-Path (AcfPath $appid))){ return @() }
-  $c = Get-Content (AcfPath $appid) -Raw
+  $c = Get-Content (AcfPath $appid) -Raw -Encoding UTF8
   $inst = [regex]::Match($c,'"installdir"\s+"([^"]*)"').Groups[1].Value
   if(-not $inst){ return @() }
   $dir = Join-Path (Join-Path $steamApps 'common') $inst

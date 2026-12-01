@@ -1,2 +1,6 @@
-﻿appid,name,reason,first_seen,times_seen
+﻿"appid","name","reason","first_seen","times_seen"
 "3609170","**","Invalid content configuration / Service Closure (depot 0 B, uninstallable)","2026-10-05 07:35:59","1"
+"2856010","九条命 Demo","установлена (StateFlags=4, SizeOnDisk=0), но в каталоге установки нет ни одного .exe — запускать нечего","2026-10-13 15:53:50","3"
+"4810450","Doomsday Tryst Demo","установлена (StateFlags=38, SizeOnDisk=986328095), но в каталоге установки нет ни одного .exe — запускать нечего","2026-10-19 14:48:46","1"
+"3303210","Run Away from Me: Alexandra Demo","установлена (StateFlags=1062, SizeOnDisk=4386299989), но в каталоге установки нет ни одного .exe — запускать нечего","2026-10-20 17:17:11","1"
+"2560400","100 Rounds Demo","установлена (StateFlags=4, SizeOnDisk=181864378), но в каталоге установки нет ни одного .exe — запускать нечего","2026-11-01 17:32:43","1"

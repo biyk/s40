@@ -1,4 +1,4 @@
-# net35_phases.ps1 — install .NET Framework 3.5 on Windows 10 20H2 with broken component store.
+﻿# net35_phases.ps1 — install .NET Framework 3.5 on Windows 10 20H2 with broken component store.
 # Run via net35.cmd (it self-elevates). Phases: kill / check / repair / activate / iso
 param([Parameter(Mandatory=$true)][string]$Phase)
 
