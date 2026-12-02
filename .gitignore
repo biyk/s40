@@ -40,3 +40,6 @@ data/test_*.txt
 
 # Local agent workspace (memory notes, session state) - not part of the automation.
 .workbuddy-ai/
+
+# Runtime state of the "keep partial install" counter (appid + consecutive failed rounds).
+data/partial_install_state.json
