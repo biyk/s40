@@ -818,3 +818,24 @@ content_log идёт `Current download rate: 66 Mbps`. Цикл в 09:15 и 09:2
 
 Результат: 09:39:10 `Fully Installed`, `SizeOnDisk=50397213898`; 09:39:13 игра запущена (ProcID 7160),
 09:40:18 закрыта и удалена, `КРУГ 1 ГОТОВ`, свободно 79.8 ГБ, цикл ушёл на следующий appid 3103760.
+
+### Догон 09:45-09:53: «завис» = 240 с ожидания манифеста-оболочки
+
+Оператор увидел «завис» в 09:45:57. На самом деле цикл стоял в `Wait-Uninstall` (240 с) и ждал, пока
+исчезнет `appmanifest_3103760.acf` («Animals»). Причина: Steam удалил контент в 09:44:35
+(`finished uninstall (No Error)`, `state changed : ... Uninstalled`), но `.acf` остался пустой
+оболочкой — `StateFlags=38` (Fully Installed + Files Missing + Update Required), `SizeOnDisk` 296 МБ,
+а в каталоге лежал один `SavesDir\steam_autocloud.vdf`. Дальше по кругу: модалку «Удаление» Steam для
+такой оболочки НЕ рисует → код решал «UI завис» → перезапуск Steam → 3 попытки → `uninstall_timeout_sec`
+→ throw. Плюс круг 1-4 после этого зациклился: STEP5 видел «установлена, .exe нет», писал в skip-list,
+считал круг ПРОПУЩЕННЫМ, а строка оставалась первой в фильтре.
+
+Исправлено:
+* `Test-UninstallReported` — `finished uninstall` / `state changed : Uninstalled` в content_log после
+  нашего URI = успех, модалку ждать не надо (проверка и в ожидании диалога, и в ожидании манифеста).
+* `Test-UninstallShell` + `Clear-UninstallShell` — оболочка (бит 32 Files Missing + ни одного .exe)
+  не удаляется через UI: снимаем сам `.acf` и пустой каталог (кроме `SavesDir`), иначе фильтр стоит.
+* Из `data/steam_skip_list.csv` убрана ложная запись 3103760 («нет .exe» — следствие недоделанного
+  удаления, игра нормальная).
+
+Проверено: 09:53:31 оболочка снята, `КРУГ` пошёл дальше, appid 1927650 ставится.

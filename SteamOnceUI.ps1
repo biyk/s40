@@ -2012,10 +2012,56 @@ function Close-StaleUninstallDialogs([string]$where){
   if($n -gt 0){ Log ('  действие: закрыто старых диалогов «Удаление» ('+$where+'): '+$n) }
   return $n
 }
+# 02.12: Steam пишет в content_log 'AppID X finished uninstall (No Error)' и 'state changed : ... Uninstalled',
+# но .acf может ОСТАТЬСЯ пустой оболочкой (StateFlags=38 = Fully Installed + Files Missing + Update
+# Required, SizeOnDisk=0, каталог игры пуст). Раньше цикл этого не замечал: ждал модалку «Удаление»
+# (её уже нет — удалять нечего), перезапускал Steam, потом висел uninstall_timeout_sec и валил круг
+# (02.12, appid 3103760 «Animals»: удаление прошло в 09:44:35, а цикл в 09:45:57 «завис» на 240 с).
+function Test-UninstallReported([int]$appid,[long]$fromLen){
+  if(-not (Test-Path $contentLog)){ return $false }
+  $txt=''
+  try{
+    $fs=[System.IO.File]::Open($contentLog,'Open','Read','ReadWrite')
+    try{ $from=[Math]::Max(0,[Math]::Min($fromLen,$fs.Length)); [void]$fs.Seek($from,'Begin'); $rd=New-Object System.IO.StreamReader($fs); $txt=$rd.ReadToEnd(); $rd.Dispose() } finally { $fs.Dispose() }
+  } catch { return $false }
+  if(-not $txt){ return $false }
+  if($txt -match ('AppID '+$appid+' finished uninstall')){ return $true }
+  if($txt -match ('AppID '+$appid+' state changed : [^\r\n]*Uninstalled')){ return $true }
+  return $false
+}
+function Test-UninstallShell([int]$appid){
+  if(-not (Test-Path (AcfPath $appid))){ return $true }
+  $st=Get-AppManifestState $appid
+  if(($st.flags -band 32) -ne 32){ return $false }      # нет бита «Files Missing» — обычная установка
+  if(Test-HasExeContent $appid){ return $false }        # .exe на месте — это не оболочка
+  return $true
+}
+function Clear-UninstallShell([int]$appid){
+  # Steam модалку «Удаление» для пустой оболочки НЕ рисует, поэтому .acf сам не исчезнет, а строка
+  # остаётся первой в фильтре: круг за кругом «ПРОПУЩЕННЫЙ» на той же игре (02.12, круги 1-4).
+  # Снимаем манифест-оболочку и пустой каталог — это ровно то, что сделало бы удаление.
+  $acfP=AcfPath $appid
+  try{ Remove-Item -LiteralPath $acfP -Force -ErrorAction Stop; Log ('  снят манифест-оболочка: '+$acfP) }catch{ Log ('  снять манифест-оболочку не удалось: '+$_.Exception.Message) }
+  $dirU=Resolve-GameInstallDirRaw $appid
+  if($dirU -and (Test-Path -LiteralPath $dirU)){
+    $real=@(Get-ChildItem -LiteralPath $dirU -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\SavesDir\\|steam_autocloud\.vdf$' })
+    if($real.Count -eq 0){
+      try{ Remove-Item -LiteralPath $dirU -Recurse -Force -ErrorAction Stop; Log ('  пустой каталог игры снесён: '+$dirU) }catch{ Log ('  пустой каталог снести не удалось: '+$_.Exception.Message) }
+    } else { Log ('  каталог игры не пустой ('+$real.Count+' файл(ов)) — не трогаю: '+$dirU) }
+  }
+}
 function Do-Uninstall([int]$appid){
   Log ('  удаление игры appid='+$appid)
   if(-not (Test-Path (AcfPath $appid))){ Log '  манифеста уже нет — удалять нечего'; return $true }
-  # ГЕЙТ ПО ЗАПУЩЕННОЙ ИГРЕ. Steam подтверждает диалог «Удаление» кликом и МОЛЧА не удаляет то, что
+  # 02.12: ПУСТАЯ ОБОЛОЧКА. Steam снял контент, но .acf остался с битом Files Missing, а в каталоге
+  # лежит только SavesDir\steam_autocloud.vdf (appid 3103760 «Animals»). Модалку «Удаление» Steam уже
+  # не рисует — удалять нечего, — а старый код читал это как «UI завис»: перезапускал Steam, ждал
+  # uninstall_timeout_sec и валил круг. Контента нет — считаем удалённым.
+  if(Test-UninstallShell $appid){
+    Log ('  appid='+$appid+' — пустая оболочка (Files Missing, ни одного .exe в каталоге): контент уже снят')
+    Clear-UninstallShell $appid
+    return $true
+  }  # ГЕЙТ ПО ЗАПУЩЕННОЙ ИГРЕ. Steam подтверждает диалог «Удаление» кликом и МОЛЧА не удаляет то, что
   # ещё работает (14.10, appid=4791120: 3 подтверждённых диалога за 5 минут, манифест цел). Дешевле
   # снять процессы и проверить СЕЙЧАС, чем жечь 3 попытки по 30 с + uninstall_timeout_sec.
   if(@(Get-GameProcAll $appid @()).Count -gt 0){
@@ -2035,6 +2081,7 @@ function Do-Uninstall([int]$appid){
   for($t=1;$t -le 3;$t++){
     if(-not (Test-Path (AcfPath $appid))){ Log '  манифест исчез — игра удалена'; return $true }
     $cpos=0; if(Test-Path $consoleLog){ try{ $cpos=(Get-Item $consoleLog).Length }catch{} }
+    $clpos=[int64]0; if(Test-Path $contentLog){ try{ $clpos=[int64](Get-Item $contentLog).Length }catch{} }
     [void](Close-StaleUninstallDialogs ('appid='+$appid+' перед попыткой '+$t))
     Log ('  действие: вызываю удаление steam://uninstall/'+$appid+' (попытка '+$t+')')
     Invoke-SteamUri ("steam://uninstall/"+$appid)
@@ -2044,9 +2091,15 @@ function Do-Uninstall([int]$appid){
     while((Get-Date) -lt $dl){
       $dh=Find-UninstallWindow
       if($dh -ne [IntPtr]::Zero){ break }
+      # Steam уже отрапортовал 'finished uninstall' — модалки не будет, ждать 30 с незачем
+      if(Test-UninstallReported $appid $clpos){ break }
       # клиент мог сдохнуть ПОСЛЕ нашего URI — досидеть до конца 30 с было бы потерей времени
       if(-not (Test-SteamProcess)){ Log '  процесс Steam ИСЧЕЗ, пока ждали диалог — прекращаю ожидание'; break }
       Start-Sleep -Milliseconds 500
+    }
+    if($dh -eq [IntPtr]::Zero -and (Test-UninstallReported $appid $clpos)){
+      Log ('  УДАЛЕНО: Steam сообщил «finished uninstall» для appid='+$appid+' (модалка не нужна, контент снят)')
+      return $true
     }
     if($dh -ne [IntPtr]::Zero){
       Log '  дождался: окно «Удаление» на экране'
@@ -2061,7 +2114,15 @@ function Do-Uninstall([int]$appid){
       $confirmed=$true
       Log '  жду: исчезновения манифеста игры (до 20 с)...'
       $dl2=(Get-Date).AddSeconds(20)
-      while((Get-Date) -lt $dl2){ if(-not (Test-Path (AcfPath $appid))){ break }; Start-Sleep -Milliseconds 500 }
+      while((Get-Date) -lt $dl2){ if(-not (Test-Path (AcfPath $appid))){ break }; if(Test-UninstallReported $appid $clpos){ break }; Start-Sleep -Milliseconds 500 }
+      # 02.12: Steam снял контент и написал 'finished uninstall (No Error)', но .acf остался пустой
+      # оболочкой (StateFlags=38, SizeOnDisk=0). Это УСПЕХ, а не повод перезапускать Steam и висеть
+      # uninstall_timeout_sec: пустой каталог уберёт Remove-OrphanInstallDirs.
+      if(Test-UninstallReported $appid $clpos){
+        $stU=Get-AppManifestState $appid
+        Log ('  УДАЛЕНО: Steam сообщил «finished uninstall» для appid='+$appid+' (манифест-оболочка: StateFlags='+$stU.flags+', SizeOnDisk='+$stU.size+')')
+        return $true
+      }
       # клик прошёл, а манифест на месте — чаще всего именно «приложение ещё запущено». Разделить
       # «Steam не успел» и «Steam отказывает» надо здесь, иначе следующая попытка снимет тот же ноль
       if(Test-Path (AcfPath $appid)){
@@ -2081,6 +2142,7 @@ function Do-Uninstall([int]$appid){
     if($acc -eq $true){ $why='клиент URI ПРИНЯЛ (console_log), но модалку не показал — UI завис/окно потеряно' }
     if($acc -eq $false){ $why='клиент URI НЕ принял — не обслуживает команды (завис или только что перезапустился)' }
     Log ('  окно диалога удаления НЕ появилось: '+$why)
+    if(Test-UninstallShell $appid){ Log ('  appid='+$appid+' — пустая оболочка: модалки нет, потому что удалять нечего; снимаю манифест-оболочку'); Clear-UninstallShell $appid; return $true }
     if($restarted){ Log '  перезапуск Steam не помог — диалог по-прежнему не появляется; прекращаю попытки и сообщаю о проблеме'; continue }
     Log '  действие: поднимаю UI заново (перезапуск Steam) и пробую ещё раз'
     $restarted=$true
