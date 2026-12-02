@@ -445,6 +445,10 @@ if($ui.run_wait){
 # StateFlags=4. stall_sec тишины подряд = «ждать нечего», выходим сразу (см. Wait-Install).
 $InstallStallSec=300
 if($ui.install_wait -and $null -ne $ui.install_wait.stall_sec){ $InstallStallSec=[int]$ui.install_wait.stall_sec }
+# 02.12: как часто STEP6 пишет строку прогресса (сек). Без неё лог молчит от клика «УСТАНОВИТЬ» до
+# «Fully Installed», и любая нормальная установка выглядит зависанием.
+$InstallBeatSec=30
+if($ui.install_wait -and $null -ne $ui.install_wait.beat_sec){ $InstallBeatSec=[int]$ui.install_wait.beat_sec }
 # 23.10: СКОЛЬКО ЖДАТЬ ПРИЗНАКА «Steam ВЗЯЛ УСТАНОВКУ» и КАК отличать кнопку диалога от синего текста
 # страницы. Ставили 45 с на «появление НОВОГО манифеста» - при возобновлении недокачанной установки
 # манифест уже лежит на диске, поэтому признак не мог сработать ВСЕГДА (23.10 06:29: 45 с x2 + 1800 с
@@ -2358,6 +2362,11 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
   $oursRx='AppID '+(($ours | Select-Object -Unique) -join '|')+'\b'
   $markLen=$fromLen; $lastAct=(Get-Date); $lastFlags=[string](Get-AppManifestState $appid).flags; $lastProgressSig=$null
   $suspCount=0; $lastResume=(Get-Date).AddSeconds(-$ResumeEverySec); $deadResumes=0; $lastRealAct=(Get-Date)
+  # 02.12: HEARTBEAT. Раньше STEP6 молчал от старта до 'Fully Installed': на 1.8 ГБ это 40+ секунд,
+  # на 24 ГБ — час, и оператор читал пустой лог как «завис» (ровно этот вопрос и задал). Пишем
+  # строку раз в InstallBeatSec: сколько уже ждём, какие байты, и жива ли закачка.
+  $beatSec=[int]$InstallBeatSec; if($beatSec -le 0){ $beatSec=30 }
+  $nextBeat=(Get-Date).AddSeconds($beatSec); $lastBeatNote=''
   while(((Get-Date)-$start).TotalSeconds -lt $timeoutSec){
     if(Test-Installed $appid){ return 'installed' }
     $sawOurs=$false; $suspSeen=$false
@@ -2414,6 +2423,19 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
         $word=', Steam сам снял appid с планировщика: result '+$sr.result+' (state '+$sr.state+', '+$sr.ts+')'
       }
       return ('stalled: Steam ничего не качает ('+$InstallStallSec+' с тишины: '+$stage+', content_log молчит про этот appid, StateFlags='+$flagsNow+$word+')')
+    }
+    # 02.12: heartbeat ожидания установки. Пишется ДАЖЕ когда всё хорошо (иначе тишина = «завис»),
+    # с реальными цифрами прогресса и с моментом последнего движения — по нему видно, качает Steam
+    # или стоит и ждёт нашей тишины.
+    $nowB=Get-Date
+    if($nowB -ge $nextBeat){
+      $elapsed=[Math]::Round(($nowB-$start).TotalSeconds)
+      $quiet=[Math]::Round(($nowB-$lastAct).TotalSeconds)
+      $mbDl=[Math]::Round(([double]($snap.bytesDownloaded) / 1MB),1)
+      $mbStage=[Math]::Round(([double]($snap.bytesStaged) / 1MB),1)
+      $dlNote=if($snap.active){ 'идёт загрузка' } else { 'Steam не сообщает о загрузке' }
+      Log ('  STEP6: ждём установку appid='+$appid+' — прошло '+$elapsed+' с (лимит '+$timeoutSec+' с), '+$dlNote+', скачано '+$mbDl+' МБ, застейджено '+$mbStage+' МБ, StateFlags='+$flagsNow+', движение '+$quiet+' с назад'+(if($quiet -ge [Math]::Floor($InstallStallSec/2)){ ' — ВНИМАНИЕ: близко к сходу по тишине '+$InstallStallSec+' с' } else { '' }))
+      $nextBeat=$nowB.AddSeconds($beatSec)
     }
     Start-Sleep -Seconds $PollSec
   }
