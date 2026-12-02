@@ -2116,6 +2116,14 @@ function Get-StagingFreshness([int]$appid){
     foreach($e in @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)){
       if($e.LastWriteTime -gt $new){ $new=$e.LastWriteTime }
     }
+    # 02.12: крупная закачка пишется ГЛУБЖЕ верхнего уровня (файлы внутри ANIMALLICA_Data), поэтому
+    # mtime самого каталога и его прямых детей может стоять минутами, хотя Steam качает на 66 Мбит/с.
+    # Из-за этого Wait-Install видел «downloading\638850 молчит 420 с» при живой закачке и валил круг.
+    # Надёжный и дешёвый признак движения — патч состояния депота: downloading\state_<appid>_<depot>.patch
+    # обновляется каждые несколько секунд, пока идёт закачка.
+    foreach($pf in @(Get-ChildItem -LiteralPath $dl -Filter ('state_'+$n+'_*.patch') -File -Force -ErrorAction SilentlyContinue)){
+      if($pf.LastWriteTime -gt $new){ $new=$pf.LastWriteTime }
+    }
     $age=[Math]::Round(((Get-Date)-$new).TotalSeconds)
     if($best -lt 0 -or $age -lt $best){ $best=$age; $bestDir=$d }
   }
