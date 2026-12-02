@@ -2422,6 +2422,27 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
 # 'stalled' — это НЕ обязательно провал. Если клиент сам уже пишет «Fully Installed» (бит 0x04), а
 # качать нечего, то установка СОСТОЯЛАСЬ: ждать больше не за что, идём игру ЗАПУСКАТЬ. Настоящая
 # недокачанная установка (бита 4 нет) так и остаётся ошибкой.
+# 02.12: замер длительности шага круга. Каждый Mark-Step закрывает предыдущий отрезок и открывает
+# следующий, поэтому в конце прогона видно, ГДЕ именно ушли минуты (ожидание установки, ожидание
+# процесса игры, удаление) — без ручного подсчёта по двум строкам лога.
+function Mark-Step([string]$name){
+  if(-not $script:StepMarks){ return }
+  $now=Get-Date
+  $prev=$script:StepStart
+  if($prev){ $script:StepMarks[$name]=[Math]::Round(($now-$prev).TotalSeconds,1) }
+  $script:StepStart=$now
+}
+function Print-StepTimings(){
+  if(-not $script:StepMarks -or $script:StepMarks.Count -eq 0){ return }
+  $parts=@(); foreach($k in $script:StepMarks.Keys){ $parts+=($k+' '+[string]$script:StepMarks[$k]+' с') }
+  $tail=[Math]::Round(((Get-Date)-$script:StepStart).TotalSeconds,1)
+  $total=if($script:RoundStart){ [Math]::Round(((Get-Date)-$script:RoundStart).TotalSeconds,1) } else { 0 }
+  Log ('  ТАЙМИНГ КРУГА (сек): '+($parts -join ' | ')+' | STEP8 (удаление) '+[string]$tail+' с | ВСЕГО '+[string]$total+' с')
+  $top=$script:StepMarks.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+  if($top -and $top.Value -ge 30){
+    Log ('  ТАЙМИНГ: дольше всего ждал '+$top.Key+' — '+[string]$top.Value+' с (это нормально для установки; если шаг «завис», см. heartbeat-строки выше)')
+  }
+}
 function Resolve-InstallWait([int]$appid,[string]$res,[string]$tag){
   if($res -eq 'installed'){ return 'installed' }
   # 'envfail:' - Steam САМ снял этот appid с планировщика из-за диска. Ни эскалация (перезапуск
@@ -3063,13 +3084,23 @@ function Run-Pass{
   $script:PassAppid=0
   # приложения того же продукта (общий депот), появившиеся из-за установки игры: их чистит STEP8
   $script:ExtraAppids=@()
+  # 02.12: ЗАМЕР ШАГОВ. Вопрос оператора «почему после установки так долго ждёт» нельзя было
+  # проверить глазами: в логе есть только штампы начала шагов, а сколько занял КАЖДЫЙ шаг — надо
+  # было считать вручную по двум строкам. Метки ставятся на входе в шаг (Mark-Step) и печатаются
+  # одной строкой в конце прогона: STEP6 (ожидание установки) и STEP7 (запуск + тишина) съедают
+  # больше всего, но сколько именно и что ждёт внутри — теперь видно сразу.
+  $script:StepMarks=[ordered]@{}
+  $script:StepStart=Get-Date
+  $script:RoundStart=Get-Date
   # STEP 1: environment gate - Steam present, restored, foreground, maximized
   Log 'STEP1: действие: вывожу Steam на передний план и разворачиваю на весь экран'
   if(-not (Ensure-SteamUi 'STEP1')){ throw 'STEP1: окно Steam не найдено / не развернуто даже после перезапуска клиента' }
   Log 'STEP1 OK: Steam активен и развернут (проверено)'
+  Mark-Step 'STEP1 (окно Steam)'
   # STEP 2: library view (verify; navigate via URI only if needed - clicking the tab opens a dropdown)
   if(-not (Ensure-LibraryView)){ throw 'STEP2: вид библиотеки не распознан' }
   Log 'STEP2 OK: библиотека открыта (проверено)'
+  Mark-Step 'STEP2 (библиотека)'
   # STEP 3: never-launched filter ON (idempotent; re-running the toggle self-corrects an accidental OFF)
   if(-not $SkipFilter){
     $ok=$false
@@ -3090,6 +3121,7 @@ function Run-Pass{
     if(-not $ok){ throw 'STEP3: фильтр «Незапущенные» не применён' }
   }
   Log 'STEP3 OK: фильтр «Незапущенные» включен (проверено)'
+  Mark-Step 'STEP3 (фильтр)'
   # STEP 4: click FIRST game in the filtered list -> its page must load
   $ok=$false
   for($t=1;$t -le 3 -and -not $ok;$t++){
@@ -3111,6 +3143,7 @@ function Run-Pass{
   }
   if(-not $ok){ throw 'STEP4: страница игры не загрузилась после клика по первой игре' }
   Log 'STEP4 OK: страница игры открыта (проверено)'
+  Mark-Step 'STEP4 (страница игры)'
   if($NavOnly){ Log '=== РЕЖИМ НАВИГАЦИИ: шаги 1-4 проверены, останавливаюсь перед установкой ==='; return }
   # STEP 5: install. Если игра УЖЕ на диске (остаток прошлого круга) - это первая игра фильтра
   # (установленная+незапущенная сортируется выше), установку пропускаем, берём сразу на ЗАПУСК.
@@ -3233,6 +3266,7 @@ function Run-Pass{
         $res=Resolve-InstallWait $appid (Wait-Install $appid $InstallTimeoutSec) 'STEP6'
         if($res -ne 'installed'){ throw ('STEP5: установка не завершилась ('+$res+') appid='+$appid) }
         Log 'STEP6 OK: игра полностью установлена (проверено)'
+        Mark-Step 'STEP6 (ожидание установки)'
       }
     }
   } else {
@@ -3257,6 +3291,7 @@ function Run-Pass{
     $shellNote=''
     if($sel.shells.Count -gt 0){ $shellNote='; вместе с ним создан(ы) appid='+($sel.shells -join ',')+' — оболочки общего депота, удалим в STEP8' }
     Log ('STEP5 OK: установка началась, appid='+$appid+' StateFlags='+$st.flags+' (проверено)'+$shellNote)
+    Mark-Step 'STEP5 (клик «УСТАНОВИТЬ»)'
     $script:ExtraAppids=Get-ProductAppids $appid
     if($InstallProbe){ Log 'PROBE: определение appid сработало; удаляю игру для очистки'; Do-Uninstall $appid; Log '=== PROBE ГОТОВ ==='; return }
     # STEP 6: ждём полной установки (бит 0x04 Fully Installed; байты могут лежать в чужом манифесте)
@@ -3265,6 +3300,7 @@ function Run-Pass{
     $res=Resolve-InstallWait $appid (Wait-Install $appid $InstallTimeoutSec) 'STEP6'
     if($res -ne 'installed'){ throw ('STEP6: установка не завершилась ('+$res+') appid='+$appid) }
     Log 'STEP6 OK: игра полностью установлена (проверено)'
+    Mark-Step 'STEP6 (ожидание установки)'
   }
   # 13.10: ВЫБОРА ИГРЫ ИЗ ФИЛЬТРА ЦИКЛ НЕ ИМЕЕТ — STEP4 кликает ПЕРВУЮ строку (фикс. точка
   # ui.first_game). Поэтому, если первой строкой встала игра из списка пропущенных, идти дальше
@@ -3378,6 +3414,7 @@ function Run-Pass{
     throw ('STEP7: запуск НЕ подтвержден для appid='+$appid+$tail+' — процесс игры так и не появился за '+$LaunchSettle+' с (после этого ещё 20 с после чистки окон); НЕ удаляю')
   }
   Log 'STEP7 OK: запуск подтвержден — процесс игры появился'
+  Mark-Step 'STEP7а (запуск: ждём процесс)'
   Log ('STEP7: жду: игра погоняет запущенной '+$RunSeconds+' с...')
   # Запомнить PID подтверждённой игры ДЕШЕВЕ, чем каждый тик пересобирать весь список процессов:
   # запрос `.Path` у занятого/зависшего игрового процесса, как и GetWindowText/DwmGetWindowAttribute
@@ -3441,6 +3478,7 @@ function Run-Pass{
     if($tickMs -ge $PlaySlowMs){ $slowTicks++; Log ('  МЕДЛЕННЫЙ ТИК: '+$tickMs+' мс вместо ~'+([Math]::Round($PlayPollSec*1000))+' (проверка процесса '+$costProc+' мс, скан блокировщиков '+$costBlock+' мс)') }
   }
   Log ('STEP7 OK: игра наиграла '+[Math]::Round(((Get-Date)-$playStart).TotalSeconds)+' с реального времени (просил '+$RunSeconds+' с, тиков '+$ticks+', худший тик '+$worstTickMs+' мс, медленных '+$slowTicks+')')
+  Mark-Step 'STEP7б (игра запущена)'
   Log 'STEP7: действие: закрываю игру — убиваю ВСЁ дерево её процессов, а не только pid из лога Steam'
   # Раньше убивали ровно те pid, что подтвердили запуск. Для игр-лаунчеров это заглушка: движок-
   # потомок переживает её смерть, клиент считает приложение запущенным и МОЛЧА отклоняет
@@ -3488,6 +3526,7 @@ function Run-Pass{
   # (appcache\librarycache\<appid>) сносится точечно, рядом собираются temp-осколки метаданных.
   Invoke-PostUninstallClean ('STEP8: appid='+(($cleanIds | ForEach-Object { [string]$_ }) -join ',')) $cleanIds
   Log ('=== ПРОГОН ГОТОВ: appid='+$appid+' установлен, запущен, удален ===')
+  Print-StepTimings
 }
 
 # ---------------- MAIN: rounds loop; inside a round: pass loop with clean-slate escalation ----------------
