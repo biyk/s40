@@ -470,6 +470,28 @@ if($ui.install_wait){
   if($null -ne $ui.install_wait.dialog_min_button_h){ $DlgBtnMinH=[int]$ui.install_wait.dialog_min_button_h }
   if($null -ne $ui.install_wait.staging_fresh_sec){ $DlFreshSec=[int]$ui.install_wait.staging_fresh_sec }
 }
+# 02.12: STEAM САМ СТАВИТ ЗАКАЧКУ НА ПАУЗУ. content_log: 'AppID 638850 update canceled : Disabled
+# (Suspended)' через 60-90 с после старта обновления, дальше тишина, а строка 'update canceled' стоит
+# в fail_signatures -> Wait-Install объявлял провал, и круг УДАЛЯЛ игру вместе с 48 GB staging: на
+# следующем круге закачка начиналась с нуля (Animallica 638850, 24.5 GB — за сутки ни одного полного
+# прохода). Теперь Suspended — это НЕ провал: цикл сам возобновляет установку (steam://install), при
+# этом пауза не считается прогрессом и не сбрасывает 300-секундный счётчик тишины.
+$ResumeOnSuspend=$true; $ResumeEverySec=60; $MaxResumes=80; $DeadResumesMax=4
+if($ui.install_wait){
+  if($null -ne $ui.install_wait.resume_on_suspend){ $ResumeOnSuspend=[bool]$ui.install_wait.resume_on_suspend }
+  if($null -ne $ui.install_wait.resume_every_sec){ $ResumeEverySec=[int]$ui.install_wait.resume_every_sec }
+  if($null -ne $ui.install_wait.max_resumes){ $MaxResumes=[int]$ui.install_wait.max_resumes }
+  if($null -ne $ui.install_wait.dead_resumes_max){ $DeadResumesMax=[int]$ui.install_wait.dead_resumes_max }
+}
+# 02.12: НЕДОКАЧАННУЮ ИГРУ БОЛЬШЕ НЕ УДАЛЯЕМ ПОСЛЕ ПРОВАЛА КРУГА. Steam хранит уже скачанные куски
+# (02.12 appid 638850 доехал с 3.5 GB до 11.7 GB, а удаление в 08:38 обнулило всё), поэтому частичная
+# закачка — ресурс, а не мусор. Держим её, пока тот же appid не провалит keep_partial_max_rounds
+# кругов подряд: тогда удаляем, чтобы фильтр не залип на одной игре навсегда.
+$KeepPartial=$true; $KeepPartialMaxRounds=4
+if($ui.keep_partial){
+  if($null -ne $ui.keep_partial.enabled){ $KeepPartial=[bool]$ui.keep_partial.enabled }
+  if($null -ne $ui.keep_partial.max_rounds){ $KeepPartialMaxRounds=[int]$ui.keep_partial.max_rounds }
+}
 # Результат планировщика Steam, который чинит НЕ игра, а машина. 'Corrupt disk' 23.10 оказался
 # повреждением NTFS на томе C: (Get-Volume C -> HealthStatus=Warning,
 # OperationalStatus='Full Repair Needed'; в System-логе Ntfs id=55 «повреждение структуры
@@ -599,7 +621,7 @@ Log ('  консоль: '+$consoleFixTxt+' ('+$script:ConsoleModeNote+')')
 # раз при старте, поэтому правки в файле НЕ влияют на уже запущенный цикл, и по логам невозможно
 # понять, старый код висит или новый (08.10 и 09.10: «починили», а оператор всё это время гонял
 # доисторическую сборку). В логе должна быть СТРОКА НИЖЕ - если её нет, цикл не перезапускали.
-$S40BuildTag='2026.10.24-2: GREEN PLAY BUTTON MEANS THE GAME IS INSTALLED / Select-TargetAppid no longer takes $own[0] (lowest appid) blindly: with several leftover manifests on disk it now PREFERS the fully-installed ones (bit 0x04), because the game actually open on the page is the one showing the green PLAY button (24.10: disk held broken 2438150 StateFlags=1538 + installed 3235770 + installed 683930 "A Wonder"; STEP4 clicked "A Wonder" but the old code tracked the broken 2438150, hunted a BLUE INSTALL button that does not exist on an installed game, and failed every round) / a DEAD leftover (manifest present, no bit 4, no blue INSTALL button, Steam accepts the URI but never queues it, no active download) is now UNINSTALLED and the round counts as processed, so the corrupt-disk remnant stops being a permanent first-row blocker; skip-list untouched (the game is fine, the disk was the fault) / Earlier: 2026.10.24-1: STALE CORRUPT-DISK VERDICT MUST NOT BLOCK AFTER CHKDSK / STEP5 pre-check now asks Get-Volume BEFORE stopping: if the volume is Healthy (or unmeasurable), the scheduler verdict is treated as STALE (disk was repaired since the failure), the cycle clicks INSTALL to re-schedule the appid and lets Steam retry; only a CURRENTLY unhealthy volume triggers the immediate envfail stop (24.10: operator ran chkdsk, volume is Healthy, but the old 19:57 verdict from 23.10 was still the "last word" for appid 2438150, so the pre-check stopped the run before trying anything). Earlier: 2026.10.23-3: STEAM SAYS "I GAVE UP" - CYCLE MUST BELIEVE HIM / Wait-Install reads the terminal scheduler verdict from content_log ("scheduler finished : removed from schedule (result X, state 0xN)"): any result other than "No Error" means Steam DROPPED the appid and NOTHING will ever land on disk until it is re-scheduled, so the wait leaves at once instead of burning 1800 s (23.10 appid 2438150: commit failed with "(Corrupt disk)", Steam removed it from the schedule at 19:57:23, the cycle re-issued steam://install twice and then waited 30 min for an install Steam had already abandoned) / Test-DownloadActive no longer trusts the mere existence of steamapps\downloading\<appid>: after a failed commit that folder stays as a 450 MB corpse (mtime frozen at 19:57:23) and used to keep the stall detector blind forever - now the dir must have FRESH writes (ui.install_wait.staging_fresh_sec) / Wait-Install only counts movement caused by OUR appid (a content_log line about it or its shared-depot owner, a StateFlags change, fresh staging writes); unrelated Steam log lines used to reset the stall clock forever / disk results ("Corrupt disk", "Disk write failure" - top-level env_fail_signatures, next to fail_signatures) are an ENVIRONMENT fault, never a per-game one: they return "envfail:" which stops the whole run with code 0 and tells the operator to chkdsk the volume, instead of skip-listing a HEALTHY game (that would eventually skip-list the entire catalogue) / new pre-round gate Test-VolumeHealthy: Get-Volume reports "Warning / Full Repair Needed" for the damaged NTFS before a single byte is written (23.10: the damage was there since 00:35, System log Ntfs id=55/132, while the cycle kept running all day) / -DiskNow prints the volume health too / NTFS ADMITS THE DAMAGE EVEN AFTER IT REPAIRED THE VOLUME ONLINE: Get-NtfsDamageEvidence reads the System log (Ntfs id=55 corruption, Microsoft-Windows-Ntfs id=98 "take the volume offline and run CHKDSK /F", id=132 too many recovery events) for the last ui.disk_guard.ntfs_evidence_hours and the cycle prints it in the disk report and in the stop text - REPORT ONLY, it never stops a round, because the volume may genuinely be repaired already while the id=98 request lives on until an offline check (23.10: by 20:30 Get-Volume said "Healthy" again after repairing itself at 19:56:56, so the health gate alone would have stayed silent, while the OS had been asking for CHKDSK /F since 07:10 - 27 s before the commit failure) / the accent scanner takes a MINIMUM BLOCK HEIGHT (blue_btn.ps1 minH parameter, ui.install_wait.dialog_min_button_h=22, phases.game_page accentButton min_h=24): the old hard 14 px floor let a 119x14 blue TEXT line pass as the install dialog button and the cycle clicked @852,576 at 19:59:14 - a thin block is now skipped and the scan keeps looking. Earlier: 2026.10.23-2: HONEST SCREEN-GATE WAIT CLOCK / heartbeat гейта разрешения пишет РЕАЛЬНОЕ время стояния ([SCRGATE WAIT] N s), а не обнуляемый счётчик (23.10: 5 часов подряд «прошло 21 с» с 12:33 до 17:53 - по логу было нельзя отличить «ждём» от «зависло») / через ui.screen_wait.escalate_sec ровно одна строка [SCRGATE STALE] с прямым советом: правка ui.screen_size живой цикл не лечит (конфиг читается на старте) - обнови и ПЕРЕЗАПУСТИ / все строки гейта несут ASCII-теги [SCRGATE ALERT|WAIT|STALE|OK], чтобы их можно было грести ASCII-паттерном / Earlier: 2026.10.23-1: INSTALL-START PROOF + SCREEN GATE + URI ONLY AS SECOND WAY / успех установки меряется не только новым манифестом: Get-QueuedAppids+Wait-InstallStart читают очередь установки из content_log Steam (на докачке нового манифеста не бывает НИКОГДА) / если синяя «УСТАНОВИТЬ» по цвету не найдена — по фиксированной точке НЕ бьём вовсе (22.10: так клик уходил в «Страница в магазине»/«ДОСТИЖЕНИЯ» и провал «в саму игру») / диаложная кнопка: минимальная ширина ui.install_wait.dialog_min_button_w и бюджет кликов по одной точке dialog_max_clicks_same / гейт разрешения ui.screen_size: Wait-ScreenCalibrated перед ЛЮБЫМ калиброванным кликом, на каждом тике ожидания установки и на старте круга — алерт и ждём, ничего не чиним и не пересчитываем / Start-InstallByUri — ВТОРОЙ способ и только при достоверном appid / круг переключает appid на тот, что реально поставил в очередь Steam (23.10: вели 2438150, Steam качал 1507480) / фаза game_page требует широкую акцентную кнопку вместо серого эталона. Earlier: 2026.10.14-1: KILL-TREE BEFORE UNINSTALL (14.10, appid=4791120 Road Of Life Demo): Steam confirms a launch with ONE pid (its own stub), launcher-style games keep the real engine alive as a CHILD process, so "kill the game" left the app RUNNING and Steam silently refused the uninstall (3 confirmed "Удаление" dialogs, manifest intact, round failed) / new Get-GameProcAll (install dir + descendants by ParentProcessId, never the Steam client) + Stop-GameProcs (kill rounds, VERIFY nothing of the game is left, returns bool) / STEP8 gate: never call Do-Uninstall on a running game / STEP7 kills the whole tree and aborts the round fast if it cannot / STEP7 clears leftover game processes BEFORE steam://run so a stale process can no longer "confirm" a launch Steam never made (WaitingPrevProcess) / Do-Uninstall sweeps stale "Удаление" windows before each attempt (they used to cascade +10px) and diagnoses "confirmed but not removed" by re-checking the game processes. Earlier: 2026.10.13-2 NO-BULLWAIT + CLEAN-EACH-ROUND: Test-Installed accepts a shared-depot shell with NO own depots when every content owner is Fully Installed / Wait-Install leaves after ui.install_wait.stall_sec of silence / STEP5 treats "no INSTALL button and nothing downloading" as installed / STEP8 + skip-rounds run Invoke-PostUninstallClean right after every uninstall / game with no .exe anywhere = skip-listed and uninstalled / cycle stops with code 0 if the first filter row is already skip-listed. Earlier: DISK GUARD (ui.disk_guard) + install ONLY by clicking INSTALL + StateFlags bitmask + round appid = real product + wall-clock waits + KillQuickEdit + playPids + non-blocking title reads + ONE WMI process snapshot + launch confirmed by console_log ProcID'
+$S40BuildTag='2026.12.02-1: БОЛЬШАЯ ЗАКАЧКА ДОЖИВАЕТ ДО КОНЦА / большая синяя кнопка на странице игры — тумблер «пауза/продолжить»: клик по ней во время активной докачки ставит обновление на паузу (content_log: update canceled : Disabled (Suspended)), поэтому STEP5 больше НЕ кликает, когда закачка уже идёт (Test-DownloadActive по свежим записям steamapps\downloading); Wait-Install распознаёт Suspended/Update Paused ДО fail_signatures, не считает паузу прогрессом и снимает её кликом (resume_every_sec/max_resumes/dead_resumes_max) — steam://install паузу НЕ снимает, проверено 02.12; провал круга больше не удаляет недокачанную игру (ui.keep_partial: Steam продолжает с уже скачанного, удаление только после max_rounds кругов подряд); install_timeout_sec 1800 -> 7200 с, потому что 24.5 ГБ на 66 Мбит/с это ~50 минут. / 2026.10.24-2: GREEN PLAY BUTTON MEANS THE GAME IS INSTALLED / Select-TargetAppid no longer takes $own[0] (lowest appid) blindly: with several leftover manifests on disk it now PREFERS the fully-installed ones (bit 0x04), because the game actually open on the page is the one showing the green PLAY button (24.10: disk held broken 2438150 StateFlags=1538 + installed 3235770 + installed 683930 "A Wonder"; STEP4 clicked "A Wonder" but the old code tracked the broken 2438150, hunted a BLUE INSTALL button that does not exist on an installed game, and failed every round) / a DEAD leftover (manifest present, no bit 4, no blue INSTALL button, Steam accepts the URI but never queues it, no active download) is now UNINSTALLED and the round counts as processed, so the corrupt-disk remnant stops being a permanent first-row blocker; skip-list untouched (the game is fine, the disk was the fault) / Earlier: 2026.10.24-1: STALE CORRUPT-DISK VERDICT MUST NOT BLOCK AFTER CHKDSK / STEP5 pre-check now asks Get-Volume BEFORE stopping: if the volume is Healthy (or unmeasurable), the scheduler verdict is treated as STALE (disk was repaired since the failure), the cycle clicks INSTALL to re-schedule the appid and lets Steam retry; only a CURRENTLY unhealthy volume triggers the immediate envfail stop (24.10: operator ran chkdsk, volume is Healthy, but the old 19:57 verdict from 23.10 was still the "last word" for appid 2438150, so the pre-check stopped the run before trying anything). Earlier: 2026.10.23-3: STEAM SAYS "I GAVE UP" - CYCLE MUST BELIEVE HIM / Wait-Install reads the terminal scheduler verdict from content_log ("scheduler finished : removed from schedule (result X, state 0xN)"): any result other than "No Error" means Steam DROPPED the appid and NOTHING will ever land on disk until it is re-scheduled, so the wait leaves at once instead of burning 1800 s (23.10 appid 2438150: commit failed with "(Corrupt disk)", Steam removed it from the schedule at 19:57:23, the cycle re-issued steam://install twice and then waited 30 min for an install Steam had already abandoned) / Test-DownloadActive no longer trusts the mere existence of steamapps\downloading\<appid>: after a failed commit that folder stays as a 450 MB corpse (mtime frozen at 19:57:23) and used to keep the stall detector blind forever - now the dir must have FRESH writes (ui.install_wait.staging_fresh_sec) / Wait-Install only counts movement caused by OUR appid (a content_log line about it or its shared-depot owner, a StateFlags change, fresh staging writes); unrelated Steam log lines used to reset the stall clock forever / disk results ("Corrupt disk", "Disk write failure" - top-level env_fail_signatures, next to fail_signatures) are an ENVIRONMENT fault, never a per-game one: they return "envfail:" which stops the whole run with code 0 and tells the operator to chkdsk the volume, instead of skip-listing a HEALTHY game (that would eventually skip-list the entire catalogue) / new pre-round gate Test-VolumeHealthy: Get-Volume reports "Warning / Full Repair Needed" for the damaged NTFS before a single byte is written (23.10: the damage was there since 00:35, System log Ntfs id=55/132, while the cycle kept running all day) / -DiskNow prints the volume health too / NTFS ADMITS THE DAMAGE EVEN AFTER IT REPAIRED THE VOLUME ONLINE: Get-NtfsDamageEvidence reads the System log (Ntfs id=55 corruption, Microsoft-Windows-Ntfs id=98 "take the volume offline and run CHKDSK /F", id=132 too many recovery events) for the last ui.disk_guard.ntfs_evidence_hours and the cycle prints it in the disk report and in the stop text - REPORT ONLY, it never stops a round, because the volume may genuinely be repaired already while the id=98 request lives on until an offline check (23.10: by 20:30 Get-Volume said "Healthy" again after repairing itself at 19:56:56, so the health gate alone would have stayed silent, while the OS had been asking for CHKDSK /F since 07:10 - 27 s before the commit failure) / the accent scanner takes a MINIMUM BLOCK HEIGHT (blue_btn.ps1 minH parameter, ui.install_wait.dialog_min_button_h=22, phases.game_page accentButton min_h=24): the old hard 14 px floor let a 119x14 blue TEXT line pass as the install dialog button and the cycle clicked @852,576 at 19:59:14 - a thin block is now skipped and the scan keeps looking. Earlier: 2026.10.23-2: HONEST SCREEN-GATE WAIT CLOCK / heartbeat гейта разрешения пишет РЕАЛЬНОЕ время стояния ([SCRGATE WAIT] N s), а не обнуляемый счётчик (23.10: 5 часов подряд «прошло 21 с» с 12:33 до 17:53 - по логу было нельзя отличить «ждём» от «зависло») / через ui.screen_wait.escalate_sec ровно одна строка [SCRGATE STALE] с прямым советом: правка ui.screen_size живой цикл не лечит (конфиг читается на старте) - обнови и ПЕРЕЗАПУСТИ / все строки гейта несут ASCII-теги [SCRGATE ALERT|WAIT|STALE|OK], чтобы их можно было грести ASCII-паттерном / Earlier: 2026.10.23-1: INSTALL-START PROOF + SCREEN GATE + URI ONLY AS SECOND WAY / успех установки меряется не только новым манифестом: Get-QueuedAppids+Wait-InstallStart читают очередь установки из content_log Steam (на докачке нового манифеста не бывает НИКОГДА) / если синяя «УСТАНОВИТЬ» по цвету не найдена — по фиксированной точке НЕ бьём вовсе (22.10: так клик уходил в «Страница в магазине»/«ДОСТИЖЕНИЯ» и провал «в саму игру») / диаложная кнопка: минимальная ширина ui.install_wait.dialog_min_button_w и бюджет кликов по одной точке dialog_max_clicks_same / гейт разрешения ui.screen_size: Wait-ScreenCalibrated перед ЛЮБЫМ калиброванным кликом, на каждом тике ожидания установки и на старте круга — алерт и ждём, ничего не чиним и не пересчитываем / Start-InstallByUri — ВТОРОЙ способ и только при достоверном appid / круг переключает appid на тот, что реально поставил в очередь Steam (23.10: вели 2438150, Steam качал 1507480) / фаза game_page требует широкую акцентную кнопку вместо серого эталона. Earlier: 2026.10.14-1: KILL-TREE BEFORE UNINSTALL (14.10, appid=4791120 Road Of Life Demo): Steam confirms a launch with ONE pid (its own stub), launcher-style games keep the real engine alive as a CHILD process, so "kill the game" left the app RUNNING and Steam silently refused the uninstall (3 confirmed "Удаление" dialogs, manifest intact, round failed) / new Get-GameProcAll (install dir + descendants by ParentProcessId, never the Steam client) + Stop-GameProcs (kill rounds, VERIFY nothing of the game is left, returns bool) / STEP8 gate: never call Do-Uninstall on a running game / STEP7 kills the whole tree and aborts the round fast if it cannot / STEP7 clears leftover game processes BEFORE steam://run so a stale process can no longer "confirm" a launch Steam never made (WaitingPrevProcess) / Do-Uninstall sweeps stale "Удаление" windows before each attempt (they used to cascade +10px) and diagnoses "confirmed but not removed" by re-checking the game processes. Earlier: 2026.10.13-2 NO-BULLWAIT + CLEAN-EACH-ROUND: Test-Installed accepts a shared-depot shell with NO own depots when every content owner is Fully Installed / Wait-Install leaves after ui.install_wait.stall_sec of silence / STEP5 treats "no INSTALL button and nothing downloading" as installed / STEP8 + skip-rounds run Invoke-PostUninstallClean right after every uninstall / game with no .exe anywhere = skip-listed and uninstalled / cycle stops with code 0 if the first filter row is already skip-listed. Earlier: DISK GUARD (ui.disk_guard) + install ONLY by clicking INSTALL + StateFlags bitmask + round appid = real product + wall-clock waits + KillQuickEdit + playPids + non-blocking title reads + ONE WMI process snapshot + launch confirmed by console_log ProcID'
 Log ('  CODE BUILD: '+$S40BuildTag)
 # ---------- ОДИН ЦИКЛ = ОДНО ОКНО: самозачистка параллельных копий ----------
 # Проверено 2026-10-08: из-за старого висящего родителя и нового запуска крутилось СРАЗУ ДВА
@@ -2104,6 +2126,37 @@ function Test-DownloadActive([int]$appid){
   if($f.ageSec -lt 0){ return $false }
   return ($f.ageSec -le $DlFreshSec)
 }
+# ---------------- ЧАСТИЧНАЯ ЗАКАЧКА: ХРАНИТЬ, А НЕ УДАЛЯТЬ ----------------
+# 02.12 appid 638850 (Animallica, 24.5 GB download / 48 GB staging): каждая неудачная попытка
+# заканчивалась Do-Uninstall, то есть удалением уже скачанного, и следующий круг стартовал с 0 байт.
+# Функция ниже отвечает на вопрос «эту недокачанную игру оставить?» и ведёт счётчик кругов подряд,
+# чтобы фильтр «Незапущенные» не залип на одной игре навсегда.
+function Get-PartialStatePath{ Join-Path $PSScriptRoot 'data\partial_install_state.json' }
+function Reset-PartialState{
+  $p=Get-PartialStatePath
+  if(Test-Path -LiteralPath $p){ try{ Remove-Item -LiteralPath $p -Force -ErrorAction Stop }catch{} }
+}
+function Save-PartialInstall([int]$appid){
+  if(-not $KeepPartial -or $appid -le 0){ return $false }
+  $st=Get-AppManifestState $appid
+  if(($st.flags -band 4) -eq 4){ return $false }          # установлена — удалять/хранить нечего
+  $fresh=Get-StagingFreshness $appid
+  if($fresh.ageSec -lt 0){ return $false }                # каталога закачки нет — хранить нечего
+  $p=Get-PartialStatePath; $prev=0; $rounds=0
+  if(Test-Path -LiteralPath $p){
+    try{ $j=Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json; $prev=[int]$j.appid; $rounds=[int]$j.rounds }catch{ $prev=0; $rounds=0 }
+  }
+  if($prev -ne $appid){ $rounds=0 }
+  $rounds++
+  if($rounds -gt $KeepPartialMaxRounds){
+    Log ('  cleanup: appid='+$appid+' не докачался за '+$KeepPartialMaxRounds+' круга подряд — держать больше нечего, удаляю и иду дальше')
+    Reset-PartialState
+    return $false
+  }
+  try{ ([pscustomobject]@{ appid=$appid; rounds=$rounds; updated=(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') } | ConvertTo-Json) | Set-Content -LiteralPath $p -Encoding UTF8 }catch{}
+  Log ('  cleanup: частичная закачка appid='+$appid+' СОХРАНЕНА (круг '+$rounds+' из '+$KeepPartialMaxRounds+') — следующий круг продолжит с этого места, а не с нуля')
+  return $true
+}
 # Последнее СЛОВО планировщика Steam об этом appid. Успешная установка ВСЕГДА заканчивается
 # 'scheduler finished : removed from schedule (result No Error, state 0xc)'; ЛЮБОЙ другой result
 # означает «Steam сам снял приложение с расписания»: пока его не поставят туда снова, на диске не
@@ -2197,11 +2250,17 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
   foreach($o in @(Get-ProductAppids $appid)){ $ours+=[string]$o }
   $oursRx='AppID '+(($ours | Select-Object -Unique) -join '|')+'\b'
   $markLen=$fromLen; $lastAct=(Get-Date); $lastFlags=[string](Get-AppManifestState $appid).flags; $lastProgressSig=$null
+  $suspCount=0; $lastResume=(Get-Date).AddSeconds(-$ResumeEverySec); $deadResumes=0; $lastRealAct=(Get-Date)
   while(((Get-Date)-$start).TotalSeconds -lt $timeoutSec){
     if(Test-Installed $appid){ return 'installed' }
-    $sawOurs=$false
+    $sawOurs=$false; $suspSeen=$false
     foreach($line in (@(Get-NewLogTail $markLen) -split "`n")){
       if($line -notmatch $oursRx){ continue }
+      # 02.12: ПАУЗА STEAM — НЕ ПРОГРЕСС И НЕ ПРОВАЛ. 'update canceled : ... (Suspended)' и
+      # 'state changed : ... Update Paused' пишет планировщик клиента; 'update canceled' есть в
+      # fail_signatures, поэтому паузу перехватываем ДО проверки сигнатур, иначе круг умирает
+      # мгновенно и удаляет уже скачанные гигабайты.
+      if($line -match 'update canceled : [^\r\n]*\(Suspended\)|state changed : [^\r\n]*Update Paused'){ $suspSeen=$true; continue }
       $sawOurs=$true
       # СНЯТО С ПЛАНИРОВЩИКА = Steam закончил сам. Успех ('result No Error') пропускаем: после него
       # файлы либо уже на диске (Test-Installed выше вернул 'installed'), либо их допишет следующий
@@ -2211,6 +2270,26 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
       foreach($sig in $failSig){ if($line -match $sig){ return (Format-InstallDeadEnd $line '') } }
     }
     $cur=[int64]0; if(Test-Path $contentLog){ try{ $cur=[int64](Get-Item $contentLog).Length }catch{} }
+    # 02.12: возобновление после паузы Steam. Счётчик тишины сдвигаем только когда пауза реально
+    # лечится: если после возобновления в staging так и нет свежих записей, паузы идут подряд и
+    # клиент качать не даёт — тогда выходим, а не жжём timeout.
+    if($suspSeen -and $ResumeOnSuspend){
+      $nowS=Get-Date
+      if(($nowS-$lastRealAct).TotalSeconds -ge ($DlFreshSec*3)){ $deadResumes++ } else { $deadResumes=0 }
+      if($deadResumes -ge $DeadResumesMax){
+        return ('stalled: Steam снова и снова ставит закачку на паузу (Suspended), возобновлений '+$suspCount+', свежих записей в staging нет уже '+[Math]::Round(($nowS-$lastRealAct).TotalSeconds)+' с — клиент качать не даёт, ждать нечего')
+      }
+      # 02.12: пауза снимается ТОЛЬКО повторным кликом по большой кнопке страницы (на паузе она
+      # называется «ЗАГРУЗИТЬ»/«ПРОДОЛЖИТЬ»). steam://install/<appid> на приостановленное обновление
+      # Steam ИГНОРИРУЕТ — проверено вживую в 08:52:26 (команда принята, в content_log ни строки).
+      if($suspCount -lt $MaxResumes -and ($nowS-$lastResume).TotalSeconds -ge $ResumeEverySec -and -not (Test-DownloadActive $appid)){
+        $suspCount++; $lastResume=$nowS
+        Log ('  STEP6: Steam поставил закачку appid='+$appid+' на паузу (Suspended) — жму кнопку возобновления на странице игры ('+$suspCount+' из '+$MaxResumes+')')
+        try{ [void](Start-InstallByClick @() $false $appid) } catch { Log ('  STEP6: возобновление кликом не удалось: '+$_.Exception.Message) }
+        $lastAct=Get-Date
+        if(Test-Path $contentLog){ try{ $markLen=[int64](Get-Item $contentLog).Length }catch{} }
+      }
+    }
     $flagsNow=[string](Get-AppManifestState $appid).flags
     $fresh=Get-StagingFreshness $appid
     # РЕАЛЬНЫЙ снимок прогресса установки (StateFlags + размеры байтов + свежесть staging-файлов +
@@ -2218,7 +2297,7 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
     # контента - значит Steam реально двигается, и ждать «тишины» не надо.
     $snap=Get-InstallProgressSnapshot $appid
     $act=($sawOurs -or $flagsNow -ne $lastFlags -or $snap.active -or ($fresh.ageSec -ge 0 -and $fresh.ageSec -le $DlFreshSec) -or ($snap.signature -ne $lastProgressSig))
-    if($act){ $markLen=$cur; $lastFlags=$flagsNow; $lastAct=(Get-Date); $lastProgressSig=$snap.signature }
+    if($act){ $markLen=$cur; $lastFlags=$flagsNow; $lastAct=(Get-Date); $lastProgressSig=$snap.signature; $lastRealAct=$lastAct }
     if(-not $act -and ((Get-Date)-$lastAct).TotalSeconds -ge $InstallStallSec){
       $stage=if($fresh.ageSec -lt 0){ 'downloading пуст' }else{ 'downloading\'+(Split-Path $fresh.dir -Leaf)+' молчит '+$fresh.ageSec+' с' }
       $word=''
@@ -2987,7 +3066,17 @@ function Run-Pass{
         }
       }
       $script:PassAppid=$appid
-      $ic=Start-InstallByClick $beforeAll $false $appid
+      # 02.12: ЗАКАЧКА УЖЕ ИДЁТ — КНОПКУ НЕ ТРОГАЕМ. Клик по большой синей кнопке страницы во время
+      # активной докачки САМ ставит обновление на паузу ('update canceled : Disabled (Suspended)' в
+      # content_log, проверено 08:51:59), после чего закачка стоит до конца круга. Именно так appid
+      # 638850 (Animallica, 24.5 GB) и не докачался за двое суток: каждый круг начинался с паузы,
+      # потом «тишина» 300 с, провал и удаление уже скачанного.
+      if(Test-DownloadActive $appid){
+        Log ('STEP5: appid='+$appid+' УЖЕ качается (свежие записи в steamapps\downloading) — кнопку «УСТАНОВИТЬ» НЕ нажимаю, иначе Steam поставит закачку на паузу; сразу перехожу к ожиданию')
+        $ic=@{ started=$true; new=@(); fromLog=@() }
+      } else {
+        $ic=Start-InstallByClick $beforeAll $false $appid
+      }
       if(-not $ic.started){
         # ВТОРОЙ способ: appid здесь ДОСТОВЕРЕН — его манифест лежит у нас на диске и это ровно тот
         # продукт, чью докачку возобновляем (страница для выбора команды больше не нужна).
@@ -3395,6 +3484,13 @@ for($round=1;$round -le $maxRounds;$round++){
     try{ [void](Close-StrayWindows ('ошибка круга '+$round+' после чистки')) } catch { Log ('  cleanup Close-StrayWindows не удался: '+$_.Exception.Message) }
     if($roundAppid -gt 0){
       try{ [void](Stop-GameProcs $roundAppid @() ('ошибка круга '+$round)) } catch { Log ('  cleanup Stop-GameProcs appid='+$roundAppid+' не удался: '+$_.Exception.Message) }
+      # 02.12: НЕДОКАЧАННУЮ игру держим на диске. Steam продолжит с уже скачанного, а удаление
+      # обнуляет многочасовую закачку (Animallica 24.5 GB: так и не докачалась за двое суток).
+      $keepPartial=$false
+      try{ $keepPartial=Save-PartialInstall $roundAppid } catch { Log ('  cleanup: проверка частичной закачки appid='+$roundAppid+' не удалась: '+$_.Exception.Message) }
+      if($keepPartial){
+        Log ('  cleanup: appid='+$roundAppid+' НЕ удаляю — закачка недокачана, но данные на диске остаются')
+      } else {
       try{ Do-Uninstall $roundAppid } catch { Log ('  cleanup Do-Uninstall appid='+$roundAppid+' не удался: '+$_.Exception.Message+'; продолжаю круг/чистку, процесс не прерываю') }
       foreach($ex in @($script:ExtraAppids)){
         if($ex -eq $roundAppid){ continue }
@@ -3402,11 +3498,14 @@ for($round=1;$round -le $maxRounds;$round++){
       }
       try{ [void](Remove-OrphanInstallDirs ('ошибка круга '+$round+' appid='+$roundAppid)) } catch { Log ('  cleanup Remove-OrphanInstallDirs appid='+$roundAppid+' не удался: '+$_.Exception.Message) }
       try{ Invoke-PostUninstallClean ('ошибка круга '+$round+' appid='+$roundAppid) (@(@($roundAppid)+@($script:ExtraAppids)) | Select-Object -Unique) } catch { Log ('  cleanup Invoke-PostUninstallClean appid='+$roundAppid+' не удался: '+$_.Exception.Message) }
+      }
     }
     if($round -lt $maxRounds){ Log ('  жду: '+$roundPause+' с перед следующим кругом после обработанной ошибки...'); Start-Sleep -Seconds $roundPause }
     continue
   }
   $doneRounds++
+  # Круг прошёл целиком: недокачанных остатков по нему больше нет — счётчик «держу частичную закачку» сбрасываем.
+  Reset-PartialState
   Log ('=== КРУГ '+$round+' ГОТОВ: обработано игр '+$doneRounds+' (последний appid='+$script:PassAppid+') ===')
   # ПЕРИОДИЧЕСКАЯ ЧИСТКА КЭША. Дешёвую часть (temp-осколки appinfo.vdf/~RF) делаем всегда. Дорогую
   # (обход 54 131 каталогов librarycache) - только когда диск реально дышит на ладан: свободно меньше
