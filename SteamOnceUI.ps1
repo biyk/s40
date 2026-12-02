@@ -2131,8 +2131,39 @@ function Get-StagingFreshness([int]$appid){
 }
 function Test-DownloadActive([int]$appid){
   $f=Get-StagingFreshness $appid
-  if($f.ageSec -lt 0){ return $false }
-  return ($f.ageSec -le $DlFreshSec)
+  if($f.ageSec -ge 0 -and $f.ageSec -le $DlFreshSec){ return $true }
+  return (Test-SteamBusy $appid)
+}
+# 02.12: Steam качает крупные депоты ПАЧКАМИ: между стадиями файлы на диске не меняются минутами,
+# хотя закачка идёт на 66 Мбит/с (в content_log при этом есть только строка 'Current download rate').
+# mtime-признак в такие окна слепнет, и Wait-Install объявлял 'stalled' живой закачке — Animallica
+# (24.5 ГБ) получила два ложных провала за утро, а провал круга в старом коде удалял скачанное.
+# Второй признак жизни — собственный счётчик скорости Steam плюс последнее состояние НАШЕГО appid:
+# 'Verifying Staged'/'Committing' — это уже коммит (его клик по кнопке сорвёт!), 'Downloading' с
+# живым rate — идёт закачка. Пауза выглядит как 'App update changed : None' и rate 0 — её НЕ считаем
+# занятостью, иначе цикл никогда не снимет паузу.
+function Test-SteamBusy([int]$appid){
+  if(-not (Test-Path $contentLog)){ return $false }
+  $txt=''
+  try{
+    $fs=[System.IO.File]::Open($contentLog,'Open','Read','ReadWrite')
+    try{ $from=[Math]::Max(0,$fs.Length-300000); [void]$fs.Seek($from,'Begin'); $rd=New-Object System.IO.StreamReader($fs); $txt=$rd.ReadToEnd(); $rd.Dispose() } finally { $fs.Dispose() }
+  } catch { return $false }
+  if(-not $txt){ return $false }
+  $rate=0.0; $rateTs=[datetime]::MinValue; $state=''; $stateTs=[datetime]::MinValue
+  foreach($l in @($txt -split "`n")){
+    $t=[regex]::Match($l,'\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]')
+    $ts=[datetime]::MinValue
+    if($t.Success){ try{ $ts=[datetime]::ParseExact($t.Groups[1].Value,'yyyy-MM-dd HH:mm:ss',$null) }catch{} }
+    $m=[regex]::Match($l,'Current download rate: ([\d.]+) Mbps')
+    if($m.Success){ $rate=[double]$m.Groups[1].Value; if($ts -ne [datetime]::MinValue){ $rateTs=$ts } }
+    $a=[regex]::Match($l,'AppID '+$appid+' App update changed : ([^\r\n]*)')
+    if($a.Success){ $state=$a.Groups[1].Value.Trim(); if($ts -ne [datetime]::MinValue){ $stateTs=$ts } }
+  }
+  $now=Get-Date
+  if($state -match 'Verifying|Committing|Preallocating' -and $stateTs -ne [datetime]::MinValue -and ($now-$stateTs).TotalSeconds -le 900){ return $true }
+  if($rate -gt 1 -and $rateTs -ne [datetime]::MinValue -and ($now-$rateTs).TotalSeconds -le 240 -and $state -match 'Downloading|Staging'){ return $true }
+  return $false
 }
 # ---------------- ЧАСТИЧНАЯ ЗАКАЧКА: ХРАНИТЬ, А НЕ УДАЛЯТЬ ----------------
 # 02.12 appid 638850 (Animallica, 24.5 GB download / 48 GB staging): каждая неудачная попытка
@@ -2145,11 +2176,17 @@ function Reset-PartialState{
   if(Test-Path -LiteralPath $p){ try{ Remove-Item -LiteralPath $p -Force -ErrorAction Stop }catch{} }
 }
 function Save-PartialInstall([int]$appid){
-  if(-not $KeepPartial -or $appid -le 0){ return $false }
+  if(-not $KeepPartial){ Log '  cleanup: ui.keep_partial выключен — удаляю игру как раньше'; return $false }
+  if($appid -le 0){ Log '  cleanup: appid круга неизвестен — удалять нечего'; return $false }
   $st=Get-AppManifestState $appid
-  if(($st.flags -band 4) -eq 4){ return $false }          # установлена — удалять/хранить нечего
+  if(($st.flags -band 4) -eq 4){ Log ('  cleanup: appid='+$appid+' установлена полностью — удаляю штатно'); return $false }
   $fresh=Get-StagingFreshness $appid
-  if($fresh.ageSec -lt 0){ return $false }                # каталога закачки нет — хранить нечего
+  if($fresh.ageSec -lt 0){
+    # Каталога закачки нет, но и бита «установлена» нет: возможно, Steam уже скоммитил файлы в common
+    # и убрал staging. Удалять в этом состоянии нечего, а манифест ещё пригодится — оставляем.
+    Log ('  cleanup: у appid='+$appid+' нет каталога steamapps\downloading, но бита 4 тоже нет — манифест оставляю, удалять нечего')
+    return $true
+  }
   $p=Get-PartialStatePath; $prev=0; $rounds=0
   if(Test-Path -LiteralPath $p){
     try{ $j=Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json; $prev=[int]$j.appid; $rounds=[int]$j.rounds }catch{ $prev=0; $rounds=0 }
@@ -3080,7 +3117,7 @@ function Run-Pass{
       # 638850 (Animallica, 24.5 GB) и не докачался за двое суток: каждый круг начинался с паузы,
       # потом «тишина» 300 с, провал и удаление уже скачанного.
       if(Test-DownloadActive $appid){
-        Log ('STEP5: appid='+$appid+' УЖЕ качается (свежие записи в steamapps\downloading) — кнопку «УСТАНОВИТЬ» НЕ нажимаю, иначе Steam поставит закачку на паузу; сразу перехожу к ожиданию')
+        Log ('STEP5: appid='+$appid+' ЗАНЯТ (идёт закачка или проверка staging) — кнопку «УСТАНОВИТЬ» НЕ нажимаю: на живой закачке она ставит паузу, а на коммите срывает его; сразу перехожу к ожиданию')
         $ic=@{ started=$true; new=@(); fromLog=@() }
       } else {
         $ic=Start-InstallByClick $beforeAll $false $appid
