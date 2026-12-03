@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $root='C:\Users\Name\Desktop\s40'
 $taskName='Steam40k-UI'
 $user='DESKTOP-H6GHSTR\Name'
@@ -45,6 +45,13 @@ $info=Get-ScheduledTaskInfo -TaskName $taskName
 $errs=$null
 [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$null,[ref]$errs)
 
+# VERIFY (03.12): the flags below were fixed on 01.12 but the LIVE task was never re-registered, so
+# StopIfGoingOnBatteries stayed True and the cycle was killed silently at 20:40 and 20:53 with
+# LastTaskResult=3221225786 (0xC000013A) and zero [SUPERVISOR] lines in the log. A registration
+# script that writes a file and never re-reads it is a promise, not a fix - so we re-read the task
+# and scream if the settings we care about are not the ones we asked for.
+$flagsOk=($task.Settings.StopIfGoingOnBatteries -eq $false) -and ($task.Settings.DisallowStartIfOnBatteries -eq $false) -and ([int]$task.Settings.RestartCount -ge 1)
+
 $lines=@()
 $lines += ('TASK_NAME=' + $task.TaskName)
 $lines += ('STATE=' + $task.State)
@@ -62,6 +69,14 @@ $lines += ('DISALLOW_START_IF_ON_BATTERIES=' + $task.Settings.DisallowStartIfOnB
 $lines += ('STOP_IF_GOING_ON_BATTERIES=' + $task.Settings.StopIfGoingOnBatteries)
 $lines += ('RESTART_COUNT=' + $task.Settings.RestartCount + ' / ' + $task.Settings.RestartInterval)
 $lines += ('LAST_TASK_RESULT=' + $info.LastTaskResult)
+$lines += ('SETTINGS_OK=' + $flagsOk)
 $lines += ('SCRIPT_PARSE_ERRORS=' + @($errs).Count)
 $lines += ('SCRIPT=' + $script)
 $lines | Out-File -FilePath $out -Encoding UTF8
+
+if(-not $flagsOk){
+  Write-Host 'WARNING: the task settings are NOT the ones we asked for (battery flags on or RestartCount=0).'
+  Write-Host '         StopIfGoingOnBatteries kills a RUNNING task when the machine switches to battery,'
+  Write-Host '         and the cycle then dies silently with 0xC000013A and nothing in the log.'
+  Write-Host '         Run this script ELEVATED, or let the elevated cycle child repair it at startup.'
+}
