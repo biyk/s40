@@ -803,8 +803,14 @@ function Test-PhaseCheck($ph){
   [void](Test-SteamFront ('проверка фазы ('+[string]$ph.check+')'))
   switch($ph.check){
     'accentButton'{
-      $rc=@($ph.rect); $h=[NAT]::Find(@('Steam'))
+      # 03.12: ВАЖНО - скан читает ЭКРАН, поэтому перед ним Steam ОБЯЗАН быть на переднем плане.
+      # Иначе скан честно найдёт чужую синюю кнопку (23.10: PhpStorm поверх Steam ровно там, где
+      # «УСТАНОВИТЬ»). Test-SteamFront поднимает окно Steam, если оно не впереди.
+      $rc=@($ph.rect)
+      $fr=Test-SteamFront 'скан акцентной кнопки (фаза game_page)'
+      $h=$fr.h
       if($h -eq [IntPtr]::Zero){ return @{ ok=$false; detail='accentButton: окна Steam нет' } }
+      if(-not $fr.top){ return @{ ok=$false; detail='accentButton: Steam НЕ на переднем плане - пиксели в полосе могут быть чужими, ждём' } }
       $wr=New-Object NAT+RECT; [void][NAT]::GetWindowRect($h,[ref]$wr)
       if($wr.left -lt 0){ return @{ ok=$false; detail='accentButton: окно Steam свёрнуто' } }
       $ax=[Math]::Max($wr.left, $wr.left+[int]$rc[0]); $ay=[Math]::Max($wr.top, $wr.top+[int]$rc[1])
