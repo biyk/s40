@@ -11678,3 +11678,5 @@ ts,round,appid,class,title,proc,pid,hwnd,action
 "2026-12-07 12:16:31","341","1172470","SDL_app","Войти в Steam","steamwebhelper","11468","26739522","steam_dlg_dead"
 "2026-12-07 12:16:33","341","1172470","Chrome_WidgetWin_1","WorkBuddy AI","WorkBuddyAI-app","6048","131662","seen"
 "2026-12-07 12:16:56","341","1172470","Chrome_WidgetWin_1","WorkBuddy AI","WorkBuddyAI-app","6048","131662","stuck"
+"2026-12-07 12:23:53","1","0","Chrome_WidgetWin_1","WorkBuddy AI","WorkBuddyAI-app","6048","131662","seen"
+"2026-12-07 12:24:10","1","0","Chrome_WidgetWin_1","WorkBuddy AI","WorkBuddyAI-app","6048","131662","stuck"
