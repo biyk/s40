@@ -30,6 +30,31 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 public class BLUE{
+  // 03.12: OWNERSHIP GATE. The scan reads SCREEN pixels, so any window lying on top of Steam
+  // (the IDE, a terminal, the cycle's OWN console) contributes its pixels to the result. The cycle
+  // then "clicks" a blue hyperlink of that foreign window - exactly what happened on 03.12 21:16
+  // (round 2 clicked @1007,465 97x52 twice and the install never started).
+  // Fix: the caller passes the Steam window handle; before accepting a candidate block we ask
+  // Windows which window really owns the pixels at that point (WindowFromPoint) and require it to
+  // be Steam (or a child of Steam). A block painted by anything else is not a Steam button.
+  static IntPtr SteamHwnd=IntPtr.Zero;
+  static bool GateOn=false;
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT{ public int x,y; public POINT(int a,int b){ x=a;y=b; } }
+  public static void SetSteamWindow(IntPtr h){ SteamHwnd=h; GateOn=(h!=IntPtr.Zero); }
+  public static void ClearSteamWindow(){ SteamHwnd=IntPtr.Zero; GateOn=false; }
+  // True when the pixel at (x,y) belongs to the Steam window (or to one of its child windows).
+  static bool OwnedBySteam(int x,int y){
+    if(!GateOn) return true;
+    IntPtr pt=WindowFromPoint(new POINT(x,y));
+    if(pt==IntPtr.Zero) return false;
+    // GA_ROOT of the hit window must be the Steam window. A Steam child window (CEF renders into
+    // child HWNDs) has the Steam main window as its GA_ROOT, so this covers children too.
+    IntPtr root=GetAncestor(pt,2);          // GA_ROOT
+    if(root==IntPtr.Zero) root=pt;
+    return (root==SteamHwnd);
+  }
   // Steam CEF affirmative button is blue (gradient ~0x2E7BDD..0x3897EB); body text/links are not
   // this saturated, and the button is the only DENSE blue block of that size on a dialog.
   static bool IsBlue(byte[] b,int i){
@@ -61,9 +86,15 @@ public class BLUE{
   // "Prinyat" 116x32) drops a single row to ~50%, but the whole block stays dense, while a text
   // line is mostly holes and stops at the empty row between lines. Thin blue text lines, the
   // full-width active-window border and blue body text are rejected by width/height.
-  static double[] TestRun(byte[] buf,int stride,int py,int x1,int x2,int minW,int maxW,int mode,int minH){
+  static double[] TestRun(byte[] buf,int stride,int py,int x1,int x2,int minW,int maxW,int mode,int minH,int offX,int offY){
     int bw=x2-x1;
     if(bw<minW||bw>maxW) return null;
+    // 03.12: OWNERSHIP GATE - the block must be painted by the Steam window itself. A blue
+    // hyperlink of a foreign window (IDE, terminal, the cycle's own console) must NEVER be
+    // accepted as a Steam button.
+    if(GateOn){
+      if(!OwnedBySteam(offX+(x1+x2)/2, offY+py)) return null;
+    }
     if(py>=10){
       // cheap pre-filter before the expensive walk up: a text line is thin, a real button is still
       // blue 10 px above its bottom row. Sample 25%/75% of the width - the white caption sits in
@@ -96,7 +127,7 @@ public class BLUE{
         if(bl){ if(s<0) s=px; last=px; continue; }
         if(s<0) continue;
         if(px<w && (px-last)<=3) continue;
-        double[] r=TestRun(buf,stride,py,s,last,minW,maxW,mode,minH);
+        double[] r=TestRun(buf,stride,py,s,last,minW,maxW,mode,minH,offX,offY);
         s=-1;
         if(r!=null){ r[0]+=offX; r[1]+=offY; return r; }
       }
@@ -146,9 +177,12 @@ public class BLUE{
   }
   public static double[] FindOnFile(string path,int x0,int y0,int w,int h,int minW,int maxW,int mode,int minH){
     if(!System.IO.File.Exists(path)) return null;
-    using(Bitmap full=new Bitmap(path)){
-      return AnalyzeRegion(full,x0,y0,w,h,x0,y0,minW,maxW,mode,minH);
-    }
+    bool gate=GateOn; GateOn=false;          // offline: no windows, the gate must not apply
+    try{
+      using(Bitmap full=new Bitmap(path)){
+        return AnalyzeRegion(full,x0,y0,w,h,x0,y0,minW,maxW,mode,minH);
+      }
+    } finally { GateOn=gate; }
   }
 }
 "@

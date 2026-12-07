@@ -625,7 +625,7 @@ Log ('  консоль: '+$consoleFixTxt+' ('+$script:ConsoleModeNote+')')
 # раз при старте, поэтому правки в файле НЕ влияют на уже запущенный цикл, и по логам невозможно
 # понять, старый код висит или новый (08.10 и 09.10: «починили», а оператор всё это время гонял
 # доисторическую сборку). В логе должна быть СТРОКА НИЖЕ - если её нет, цикл не перезапускали.
-$S40BuildTag='2026.12.02-1: БОЛЬШАЯ ЗАКАЧКА ДОЖИВАЕТ ДО КОНЦА / большая синяя кнопка на странице игры — тумблер «пауза/продолжить»: клик по ней во время активной докачки ставит обновление на паузу (content_log: update canceled : Disabled (Suspended)), поэтому STEP5 больше НЕ кликает, когда закачка уже идёт (Test-DownloadActive по свежим записям steamapps\downloading); Wait-Install распознаёт Suspended/Update Paused ДО fail_signatures, не считает паузу прогрессом и снимает её кликом (resume_every_sec/max_resumes/dead_resumes_max) — steam://install паузу НЕ снимает, проверено 02.12; провал круга больше не удаляет недокачанную игру (ui.keep_partial: Steam продолжает с уже скачанного, удаление только после max_rounds кругов подряд); install_timeout_sec 1800 -> 7200 с, потому что 24.5 ГБ на 66 Мбит/с это ~50 минут. / 2026.10.24-2: GREEN PLAY BUTTON MEANS THE GAME IS INSTALLED / Select-TargetAppid no longer takes $own[0] (lowest appid) blindly: with several leftover manifests on disk it now PREFERS the fully-installed ones (bit 0x04), because the game actually open on the page is the one showing the green PLAY button (24.10: disk held broken 2438150 StateFlags=1538 + installed 3235770 + installed 683930 "A Wonder"; STEP4 clicked "A Wonder" but the old code tracked the broken 2438150, hunted a BLUE INSTALL button that does not exist on an installed game, and failed every round) / a DEAD leftover (manifest present, no bit 4, no blue INSTALL button, Steam accepts the URI but never queues it, no active download) is now UNINSTALLED and the round counts as processed, so the corrupt-disk remnant stops being a permanent first-row blocker; skip-list untouched (the game is fine, the disk was the fault) / Earlier: 2026.10.24-1: STALE CORRUPT-DISK VERDICT MUST NOT BLOCK AFTER CHKDSK / STEP5 pre-check now asks Get-Volume BEFORE stopping: if the volume is Healthy (or unmeasurable), the scheduler verdict is treated as STALE (disk was repaired since the failure), the cycle clicks INSTALL to re-schedule the appid and lets Steam retry; only a CURRENTLY unhealthy volume triggers the immediate envfail stop (24.10: operator ran chkdsk, volume is Healthy, but the old 19:57 verdict from 23.10 was still the "last word" for appid 2438150, so the pre-check stopped the run before trying anything). Earlier: 2026.10.23-3: STEAM SAYS "I GAVE UP" - CYCLE MUST BELIEVE HIM / Wait-Install reads the terminal scheduler verdict from content_log ("scheduler finished : removed from schedule (result X, state 0xN)"): any result other than "No Error" means Steam DROPPED the appid and NOTHING will ever land on disk until it is re-scheduled, so the wait leaves at once instead of burning 1800 s (23.10 appid 2438150: commit failed with "(Corrupt disk)", Steam removed it from the schedule at 19:57:23, the cycle re-issued steam://install twice and then waited 30 min for an install Steam had already abandoned) / Test-DownloadActive no longer trusts the mere existence of steamapps\downloading\<appid>: after a failed commit that folder stays as a 450 MB corpse (mtime frozen at 19:57:23) and used to keep the stall detector blind forever - now the dir must have FRESH writes (ui.install_wait.staging_fresh_sec) / Wait-Install only counts movement caused by OUR appid (a content_log line about it or its shared-depot owner, a StateFlags change, fresh staging writes); unrelated Steam log lines used to reset the stall clock forever / disk results ("Corrupt disk", "Disk write failure" - top-level env_fail_signatures, next to fail_signatures) are an ENVIRONMENT fault, never a per-game one: they return "envfail:" which stops the whole run with code 0 and tells the operator to chkdsk the volume, instead of skip-listing a HEALTHY game (that would eventually skip-list the entire catalogue) / new pre-round gate Test-VolumeHealthy: Get-Volume reports "Warning / Full Repair Needed" for the damaged NTFS before a single byte is written (23.10: the damage was there since 00:35, System log Ntfs id=55/132, while the cycle kept running all day) / -DiskNow prints the volume health too / NTFS ADMITS THE DAMAGE EVEN AFTER IT REPAIRED THE VOLUME ONLINE: Get-NtfsDamageEvidence reads the System log (Ntfs id=55 corruption, Microsoft-Windows-Ntfs id=98 "take the volume offline and run CHKDSK /F", id=132 too many recovery events) for the last ui.disk_guard.ntfs_evidence_hours and the cycle prints it in the disk report and in the stop text - REPORT ONLY, it never stops a round, because the volume may genuinely be repaired already while the id=98 request lives on until an offline check (23.10: by 20:30 Get-Volume said "Healthy" again after repairing itself at 19:56:56, so the health gate alone would have stayed silent, while the OS had been asking for CHKDSK /F since 07:10 - 27 s before the commit failure) / the accent scanner takes a MINIMUM BLOCK HEIGHT (blue_btn.ps1 minH parameter, ui.install_wait.dialog_min_button_h=22, phases.game_page accentButton min_h=24): the old hard 14 px floor let a 119x14 blue TEXT line pass as the install dialog button and the cycle clicked @852,576 at 19:59:14 - a thin block is now skipped and the scan keeps looking. Earlier: 2026.10.23-2: HONEST SCREEN-GATE WAIT CLOCK / heartbeat гейта разрешения пишет РЕАЛЬНОЕ время стояния ([SCRGATE WAIT] N s), а не обнуляемый счётчик (23.10: 5 часов подряд «прошло 21 с» с 12:33 до 17:53 - по логу было нельзя отличить «ждём» от «зависло») / через ui.screen_wait.escalate_sec ровно одна строка [SCRGATE STALE] с прямым советом: правка ui.screen_size живой цикл не лечит (конфиг читается на старте) - обнови и ПЕРЕЗАПУСТИ / все строки гейта несут ASCII-теги [SCRGATE ALERT|WAIT|STALE|OK], чтобы их можно было грести ASCII-паттерном / Earlier: 2026.10.23-1: INSTALL-START PROOF + SCREEN GATE + URI ONLY AS SECOND WAY / успех установки меряется не только новым манифестом: Get-QueuedAppids+Wait-InstallStart читают очередь установки из content_log Steam (на докачке нового манифеста не бывает НИКОГДА) / если синяя «УСТАНОВИТЬ» по цвету не найдена — по фиксированной точке НЕ бьём вовсе (22.10: так клик уходил в «Страница в магазине»/«ДОСТИЖЕНИЯ» и провал «в саму игру») / диаложная кнопка: минимальная ширина ui.install_wait.dialog_min_button_w и бюджет кликов по одной точке dialog_max_clicks_same / гейт разрешения ui.screen_size: Wait-ScreenCalibrated перед ЛЮБЫМ калиброванным кликом, на каждом тике ожидания установки и на старте круга — алерт и ждём, ничего не чиним и не пересчитываем / Start-InstallByUri — ВТОРОЙ способ и только при достоверном appid / круг переключает appid на тот, что реально поставил в очередь Steam (23.10: вели 2438150, Steam качал 1507480) / фаза game_page требует широкую акцентную кнопку вместо серого эталона. Earlier: 2026.10.14-1: KILL-TREE BEFORE UNINSTALL (14.10, appid=4791120 Road Of Life Demo): Steam confirms a launch with ONE pid (its own stub), launcher-style games keep the real engine alive as a CHILD process, so "kill the game" left the app RUNNING and Steam silently refused the uninstall (3 confirmed "Удаление" dialogs, manifest intact, round failed) / new Get-GameProcAll (install dir + descendants by ParentProcessId, never the Steam client) + Stop-GameProcs (kill rounds, VERIFY nothing of the game is left, returns bool) / STEP8 gate: never call Do-Uninstall on a running game / STEP7 kills the whole tree and aborts the round fast if it cannot / STEP7 clears leftover game processes BEFORE steam://run so a stale process can no longer "confirm" a launch Steam never made (WaitingPrevProcess) / Do-Uninstall sweeps stale "Удаление" windows before each attempt (they used to cascade +10px) and diagnoses "confirmed but not removed" by re-checking the game processes. Earlier: 2026.10.13-2 NO-BULLWAIT + CLEAN-EACH-ROUND: Test-Installed accepts a shared-depot shell with NO own depots when every content owner is Fully Installed / Wait-Install leaves after ui.install_wait.stall_sec of silence / STEP5 treats "no INSTALL button and nothing downloading" as installed / STEP8 + skip-rounds run Invoke-PostUninstallClean right after every uninstall / game with no .exe anywhere = skip-listed and uninstalled / cycle stops with code 0 if the first filter row is already skip-listed. Earlier: DISK GUARD (ui.disk_guard) + install ONLY by clicking INSTALL + StateFlags bitmask + round appid = real product + wall-clock waits + KillQuickEdit + playPids + non-blocking title reads + ONE WMI process snapshot + launch confirmed by console_log ProcID'
+$S40BuildTag='2026.12.03-1: СКАН КНОПОК ПРИНАДЛЕЖИТ STEAM, А НЕ КТО УГОДНО (гейт владельца окна) / 03.12 круг 2 в 21:16-21:18 кликнул @1007,465 размером 97x52 ДВАЖДЫ и установка не началась: скан читает ЭКРАН, а поверх Steam стояло чужое окно (консоль/IDE/терминал), и «синяя кнопка» была синим текстом чужого окна. Ensure-OnTop отрапортовывал «наверху=да», потому что GetForegroundWindow() про перекрытие ничего не говорит. ТЕПЕРЬ blue_btn.ps1 получает hwnd окна Steam ([BLUE]::SetSteamWindow) и перед принятием кандидата спрашивает у Windows WindowFromPoint: блок, нарисованный НЕ окном Steam (и не его потомком), отбрасывается. Проверено вживую на живой Steam: гейт=Steam -> настоящая кнопка @391,431 193x46 ПРИНЯТА; гейт=консоль -> та же кнопка ОТБРОШЕНА; гейт=мусорный hwnd -> отброшена. Офлайн-регрессия по всем 257 скриншотам не изменилась (FindOnFile гейт не применяет - там нет окон). Плюс: своё окно консоли цикла сворачивается на время работы (владелец окна - сам цикл, консоль у терминала оператора - нет: свернули бы терминал), клик по точке под СВОЕЙ консолью отменяется, а в лог пишется реальный владелец точки. / 2026.12.02-1: БОЛЬШАЯ ЗАКАЧКА ДОЖИВАЕТ ДО КОНЦА / большая синяя кнопка на странице игры — тумблер «пауза/продолжить»: клик по ней во время активной докачки ставит обновление на паузу (content_log: update canceled : Disabled (Suspended)), поэтому STEP5 больше НЕ кликает, когда закачка уже идёт (Test-DownloadActive по свежим записям steamapps\downloading); Wait-Install распознаёт Suspended/Update Paused ДО fail_signatures, не считает паузу прогрессом и снимает её кликом (resume_every_sec/max_resumes/dead_resumes_max) — steam://install паузу НЕ снимает, проверено 02.12; провал круга больше не удаляет недокачанную игру (ui.keep_partial: Steam продолжает с уже скачанного, удаление только после max_rounds кругов подряд); install_timeout_sec 1800 -> 7200 с, потому что 24.5 ГБ на 66 Мбит/с это ~50 минут. / 2026.10.24-2: GREEN PLAY BUTTON MEANS THE GAME IS INSTALLED / Select-TargetAppid no longer takes $own[0] (lowest appid) blindly: with several leftover manifests on disk it now PREFERS the fully-installed ones (bit 0x04), because the game actually open on the page is the one showing the green PLAY button (24.10: disk held broken 2438150 StateFlags=1538 + installed 3235770 + installed 683930 "A Wonder"; STEP4 clicked "A Wonder" but the old code tracked the broken 2438150, hunted a BLUE INSTALL button that does not exist on an installed game, and failed every round) / a DEAD leftover (manifest present, no bit 4, no blue INSTALL button, Steam accepts the URI but never queues it, no active download) is now UNINSTALLED and the round counts as processed, so the corrupt-disk remnant stops being a permanent first-row blocker; skip-list untouched (the game is fine, the disk was the fault) / Earlier: 2026.10.24-1: STALE CORRUPT-DISK VERDICT MUST NOT BLOCK AFTER CHKDSK / STEP5 pre-check now asks Get-Volume BEFORE stopping: if the volume is Healthy (or unmeasurable), the scheduler verdict is treated as STALE (disk was repaired since the failure), the cycle clicks INSTALL to re-schedule the appid and lets Steam retry; only a CURRENTLY unhealthy volume triggers the immediate envfail stop (24.10: operator ran chkdsk, volume is Healthy, but the old 19:57 verdict from 23.10 was still the "last word" for appid 2438150, so the pre-check stopped the run before trying anything). Earlier: 2026.10.23-3: STEAM SAYS "I GAVE UP" - CYCLE MUST BELIEVE HIM / Wait-Install reads the terminal scheduler verdict from content_log ("scheduler finished : removed from schedule (result X, state 0xN)"): any result other than "No Error" means Steam DROPPED the appid and NOTHING will ever land on disk until it is re-scheduled, so the wait leaves at once instead of burning 1800 s (23.10 appid 2438150: commit failed with "(Corrupt disk)", Steam removed it from the schedule at 19:57:23, the cycle re-issued steam://install twice and then waited 30 min for an install Steam уже отменил) / Test-DownloadActive no longer trusts the mere existence of steamapps\downloading\<appid>: after a failed commit that folder stays as a 450 MB corpse (mtime frozen at 19:57:23) and used to keep the stall detector blind forever - now the dir must have FRESH writes (ui.install_wait.staging_fresh_sec) / Wait-Install only counts movement caused by OUR appid (a content_log line about it or its shared-depot owner, a StateFlags change, fresh staging writes); unrelated Steam log lines used to reset the stall clock forever / disk results ("Corrupt disk", "Disk write failure" - top-level env_fail_signatures, next to fail_signatures) are an ENVIRONMENT fault, never a per-game one: they return "envfail:" which stops the whole run with code 0 and tells the operator to chkdsk the volume, instead of skip-listing a HEALTHY game (that would eventually skip-list the entire catalogue) / new pre-round gate Test-VolumeHealthy: Get-Volume reports "Warning / Full Repair Needed" for the damaged NTFS before a single byte is written (23.10: the damage was there since 00:35, System log Ntfs id=55/132, while the cycle kept running all day) / -DiskNow prints the volume health too / NTFS ADMITS THE DAMAGE EVEN AFTER IT REPAIRED THE VOLUME ONLINE: Get-NtfsDamageEvidence reads the System log (Ntfs id=55 corruption, Microsoft-Windows-Ntfs id=98 "take the volume offline and run CHKDSK /F", id=132 too many recovery events) for the last ui.install_wait.ntfs_evidence_hours and the cycle prints it in the disk report and in the stop text - REPORT ONLY, it never stops a round, because the volume may genuinely be repaired already while the id=98 request lives on until an offline check (23.10: by 20:30 Get-Volume said "Healthy" again after repairing itself at 19:56:56, so the health gate alone would have stayed silent, while the OS had been asking for CHKDSK /F since 07:10 - 27 s before the commit failure) / the accent scanner takes a MINIMUM BLOCK HEIGHT (blue_btn.ps1 minH parameter, ui.install_wait.dialog_min_button_h=22, phases.game_page accentButton min_h=24): the old hard 14 px floor let a 119x14 blue TEXT line pass as the install dialog button and the cycle clicked @852,576 at 19:59:14 - a thin block is now skipped and the scan keeps looking. Earlier: 2026.10.23-2: HONEST SCREEN-GATE WAIT CLOCK / heartbeat гейта разрешения пишет РЕАЛЬНОЕ время стояния ([SCRGATE WAIT] N s), а не обнуляемый счётчик (23.10: 5 часов подряд «прошло 21 с» с 12:33 до 17:53 - по логу было нельзя отличить «ждём» от «зависло») / через ui.screen_wait.escalate_sec ровно одна строка [SCRGATE STALE] с прямым советом: правка ui.screen_size живой цикл не лечит (конфиг читается на старте) - обнови и ПЕРЕЗАПУСТИ / все строки гейта несут ASCII-теги [SCRGATE ALERT|WAIT|STALE|OK], чтобы их можно было грести ASCII-паттерном / Earlier: 2026.10.23-1: INSTALL-START PROOF + SCREEN GATE + URI ONLY AS SECOND WAY / успех установки меряется не только новым манифестом: Get-QueuedAppids+Wait-InstallStart читают очередь установки из content_log Steam (на докачке нового манифеста не бывает НИКОГДА) / если синяя «УСТАНОВИТЬ» по цвету не найдена — по фиксированной точке НЕ бьём вовсе (22.10: так клик уходил в «Страница в магазине»/«ДОСТИЖЕНИЯ» и провал «в саму игру») / диаложная кнопка: минимальная ширина ui.install_wait.dialog_min_button_w и бюджет кликов по одной точке dialog_max_clicks_same / гейт разрешения ui.screen_size: Wait-ScreenCalibrated перед ЛЮБЫМ калиброванным кликом, на каждом тике ожидания установки и на старте круга — алерт и ждём, ничего не чиним и не пересчитываем / Start-InstallByUri — ВТОРОЙ способ и только при достоверном appid / круг переключает appid на тот, что реально поставил в очередь Steam (23.10: вели 2438150, Steam качал 1507480) / фаза game_page требует широкую акцентную кнопку вместо серого эталона. Earlier: 2026.10.14-1: KILL-TREE BEFORE UNINSTALL (14.10, appid=4791120 Road Of Life Demo): Steam confirms a launch with ONE pid (its own stub), launcher-style games keep the real engine alive as a CHILD process, so "kill the game" left the app RUNNING and Steam silently refused the uninstall (3 confirmed "Удаление" dialogs, manifest intact, round failed) / new Get-GameProcAll (install dir + descendants by ParentProcessId, never the Steam client) + Stop-GameProcs (kill rounds, VERIFY nothing of the game is left, returns bool) / STEP8 gate: never call Do-Uninstall on a running game / STEP7 kills the whole tree and aborts the round fast if it cannot / STEP7 clears leftover game processes BEFORE steam://run so a stale process can no longer "confirm" a launch Steam never made (WaitingPrevProcess) / Do-Uninstall sweeps stale " "Удаление" windows before each attempt (they used to cascade +10px) and diagnoses "confirmed but not removed" by re-checking the game processes. Earlier: 2026.10.13-2 NO-BULLWAIT + CLEAN-EACH-ROUND: Test-Installed accepts a shared-depot shell with NO own depots when every content owner is Fully Installed / Wait-Install leaves after ui.install_wait.stall_sec of silence / STEP5 treats "no INSTALL button and nothing downloading" as installed / STEP8 + skip-rounds run Invoke-PostUninstallClean right after every uninstall / game with no .exe anywhere = skip-listed and uninstalled / cycle stops with code 0 if the first filter row is already skip-listed. Earlier: DISK GUARD (ui.disk_guard) + install ONLY by clicking INSTALL + StateFlags bitmask + round appid = real product + wall-clock waits + KillQuickEdit + playPids + non-blocking title reads + ONE WMI process snapshot + launch confirmed by console_log ProcID'
 Log ('  CODE BUILD: '+$S40BuildTag)
 # ---------- САМОПОЧИНКА ЗАДАЧИ ПЛАНИРОВЩИКА ----------
 # 03.12: цикл умер ТИХО (LastTaskResult=3221225786 = 0xC000013A) в 20:40:58 и снова в 20:53:27, и
@@ -637,8 +637,13 @@ Log ('  CODE BUILD: '+$S40BuildTag)
 # означает "УБИТЬ ЗАДАЧУ, КОГДА СИСТЕМА ПЕРЕШЛА НА БАТАРЕЮ" - и на любой машине с батареей (или там,
 # где ОС сообщает об её наличии) цикл умирал на ровном месте, без единой строчки в логе.
 # Починить это из обычного (не повышенного) процесса нельзя: Register-ScheduledTask требует админа.
-# А вот ПОВЫШЕННЫЙ ребёнок (он и так админ) может - поэтому он чинит настройки задачи сам, при старте.
-if($AlreadyElevated){
+# А вот ПОВЫШЕННЫЙ процесс (он и так админ) может - поэтому он чинит настройки задачи сам, при старте.
+# ВАЖНО (03.12): условие - «процесс АДМИН», а НЕ «передан ключ -AlreadyElevated». Задача
+# Steam40k-UI зарегистрирована с RunLevel=Highest, поэтому процесс, который её запустил, УЖЕ
+# админ, но ключа -AlreadyElevated не получил (его ставит только самостоятельное повышение).
+# При старой проверке по ключу починка молча НЕ выполнялась - ровно то, что и случилось
+# 03.12 21:34: цикл стартовал с новым кодом, а флаги батареи в задаче остались включены.
+if($isAdmin){
   try{
     $tk=Get-ScheduledTask -TaskName 'Steam40k-UI' -ErrorAction Stop
     $need=($tk.Settings.StopIfGoingOnBatteries -eq $true) -or ($tk.Settings.DisallowStartIfOnBatteries -eq $true) -or ([int]$tk.Settings.RestartCount -lt 1)
@@ -648,6 +653,8 @@ if($AlreadyElevated){
             -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
       Set-ScheduledTask -TaskName 'Steam40k-UI' -Settings $ns -ErrorAction Stop | Out-Null
       Log '  ПОЧИНИЛ задачу Steam40k-UI: выключил StopIfGoingOnBatteries/DisallowStartIfOnBatteries и включил RestartCount=3 (иначе задача могла тихо убить цикл и больше не поднять его)'
+    } else {
+      Log '  задача Steam40k-UI уже в порядке (флаги батареи выключены, RestartCount=3)'
     }
   }catch{ Log ('  не смог починить настройки задачи Steam40k-UI: '+$_.Exception.Message+' - цикл может тихо умереть на смене питания') }
 }
@@ -696,6 +703,40 @@ trap {
   try{ [IO.File]::WriteAllText($doneFile,'1') }catch{}
   exit 1
 }
+
+# ---------- СВОЁ ОКНО КОНСОЛИ: СВОРАЧИВАТЬ НА ВРЕМЯ РАБОТЫ (03.12) ----------
+# Разбор настоящего провала STEP5 в круге 2 приведён у Restore-CycleConsole/Ensure-CycleConsoleHidden.
+# Здесь решается, МОЖНО ли вообще трогать своё окно: у elevated-цикла владелец консоли - он сам
+# (окно 1244x873 в левом верхнем углу, см. data\shots\20261203_211821_R2P1_FAIL.png). Но если окно
+# открыто из ТЕРМИНАЛА ОПЕРАТОРА, консоль у окна и терминала ОДНА и та же, и SW_MINIMIZE свернул бы
+# терминал оператора - поэтому предка проверяем по WMI и при чужом терминале не трогаем окно вовсе.
+$script:HideConsole=$false
+$script:ConsoleHid=$false
+if($AlreadyElevated -and [NAT]::Console() -ne [IntPtr]::Zero){
+  $termOwner=''
+  try{
+    $me=Get-CimInstance Win32_Process -Filter ("ProcessId="+$PID) -ErrorAction Stop
+    $ppid=[int]$me.ParentProcessId
+    for($k=0;$k -lt 4 -and $ppid -gt 0;$k++){
+      $par=Get-CimInstance Win32_Process -Filter ("ProcessId="+$ppid) -ErrorAction SilentlyContinue
+      if(-not $par){ break }
+      $pn=[string]$par.Name
+      if($pn -match '^(WindowsTerminal|wt|conhost|OpenConsole|cmd|bash|sh|mintty|ConEmu|Code|devenv|phpstorm|idea|pycharm|powershell|pwsh)\.exe$'){ $termOwner=$pn; break }
+      $ppid=[int]$par.ParentProcessId
+    }
+  }catch{ Log ('  не смог определить владельца консоли: '+$_.Exception.Message) }
+  if($termOwner -ne ''){
+    Log ('  своё окно консоли НЕ сворачиваю: консоль принадлежит «'+$termOwner+'» (окно общее с терминалом оператора)')
+  } else {
+    $script:HideConsole=$true
+    Log '  своё окно консоли буду держать свёрнутым: иначе оно всплывает поверх Steam и скан читает синий текст консоли вместо кнопок Steam (провал STEP5 03.12 21:16)'
+  }
+}
+# Перед сном/выходом окно возвращаем: свёрнутая консоль цикла не должна остаться «пропавшей».
+# Вешаемся на ТОТ ЖЕ движок PowerShell.Exiting, что пишет steam_ui_once.done (он покрывает все
+# точки выхода разом); отдельный реестр обработчиков не нужен. Модуль NAT к этому моменту уже
+# загружен (Add-Type стоит выше), а если нет - try/catch оставит выход циклу.
+try{ Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { try{ if([NAT]::Console() -ne [IntPtr]::Zero -and [NAT]::ConsoleMinimized()){ [void][NAT]::ShowWindow([NAT]::Console(),9) } }catch{} } | Out-Null }catch{}
 
 # ---------- pixel/region primitives (AutoIt analogs) ----------
 function Get-RegionBmp([int]$x,[int]$y,[int]$w,[int]$h){
@@ -752,9 +793,17 @@ function Test-RegionMatch([int]$x,[int]$y,[int]$w,[int]$h,[string]$refPath,[int]
 # Core scan: the affirmative button is the LOWEST DENSE accent block (алгоритм и пороги — в
 # blue_btn.ps1). mode: 0 = только синий, 1 = только зелёный, 2 = синий ИЛИ зелёный.
 # Возвращает @{x;y;w;h} в ЭКРАННЫХ координатах или $null.
-function Find-AccentButtonInRect([int]$x0,[int]$y0,[int]$w,[int]$ht,[int]$minW=60,[int]$maxW=300,[int]$mode=0,[int]$minH=14){
+function Find-AccentButtonInRect([int]$x0,[int]$y0,[int]$w,[int]$ht,[int]$minW=60,[int]$maxW=300,[int]$mode=0,[int]$minH=14,[IntPtr]$owner=[IntPtr]::Zero){
   if($w -le 10 -or $ht -le 10){ return $null }
+  # 03.12: передаём сканеру ОКНО-ВЛАДЕЛЕЦА - скан читает экран, и блок, нарисованный ЧУЖИМ окном
+  # (IDE/терминал/своя консоль), не является кнопкой Steam. Гейт внутри blue_btn.ps1 отбрасывает
+  # такие блоки по WindowFromPoint. owner по умолчанию = главное окно Steam; для ОТДЕЛЬНОГО окна-
+  # диалога Steam (класс SDL_app, «Специальные предложения» и т.п.) передаётся его hwnd.
+  $oh=$owner
+  if($oh -eq [IntPtr]::Zero){ $oh=[NAT]::Find(@('Steam')) }
+  if($oh -ne [IntPtr]::Zero){ [void][BLUE]::SetSteamWindow($oh) } else { [void][BLUE]::ClearSteamWindow() }
   $a=[BLUE]::FindOnScreen($x0,$y0,$w,$ht,$minW,$maxW,$mode,$minH)
+  [void][BLUE]::ClearSteamWindow()
   if($null -eq $a){ return $null }
   return @{ x=[int]$a[0]; y=[int]$a[1]; w=[int]$a[2]; h=[int]$a[3] }
 }
@@ -762,7 +811,8 @@ function Find-AccentButtonInWindow($hwnd,[int]$mode=0){
   if($null -eq $hwnd -or $hwnd -eq [IntPtr]::Zero){ return $null }
   $r=New-Object NAT+RECT; [void][NAT]::GetWindowRect($hwnd,[ref]$r)
   if($r.left -lt 0){ return $null }
-  return Find-AccentButtonInRect $r.left $r.top ($r.right-$r.left) ($r.bottom-$r.top) 60 300 $mode
+  # 03.12: владелец пикселей - САМО это окно-диалог (не главное окно Steam)
+  return Find-AccentButtonInRect $r.left $r.top ($r.right-$r.left) ($r.bottom-$r.top) 60 300 $mode 14 $hwnd
 }
 # ПЕРЕД ЛЮБЫМ пиксельным сканом окно Steam обязано РЕАЛЬНО быть передним: GetWindowRect о
 # перекрытии молчит, и в rect попадут пиксели чужого окна (IDE/терминал). Проверено 23.10 по
@@ -900,12 +950,24 @@ public class NAT{
  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr e);
  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb,IntPtr l);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+ [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+ [StructLayout(LayoutKind.Sequential)] public struct POINT{ public int x,y; public POINT(int a,int b){ x=a; y=b; } }
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a,uint b,bool join);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint ms,out IntPtr res);
  [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int idx);
+ [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int ht,bool repaint);
+ [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
+ // ICO: свернуть СВОЁ окно. Владелец консоли у цикла - сам цикл (окно powershell.exe висит поверх
+ // развёрнутого Steam и скан читает ЕГО пиксели), а не пользовательский терминал, поэтому трогать
+ // его безопасно: свернутое окно ничего не печатает и не перехватывает клики.
+ [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+ public static IntPtr Console(){ return GetConsoleWindow(); }
+ public static bool ConsoleMinimized(){ IntPtr h=GetConsoleWindow(); return h!=IntPtr.Zero && IsIconic(h); }
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
  public delegate bool EnumProc(IntPtr h,IntPtr l);
  static string[] want; static IntPtr found;
  // TxtTimeouts: how many title reads hit the timeout - a metric for the log, so a "slow tick" is
@@ -1113,10 +1175,15 @@ function Click-InSteam([int]$x,[int]$y){
   # единая точка прохода для ЛЮБОГО калиброванного пиксельного клика: бить по координатам из
   # steam_config.json можно только на том экране, под который они откалиброваны
   [void](Wait-ScreenCalibrated ('клик @'+$x+','+$y))
+  # 03.12: клик НЕ должен попасть в собственную консоль цикла (круг 2 в 21:16: клик @1007,465 ушёл
+  # в синюю гиперссылку в тексте своей же консоли, установка так и не началась)
+  Ensure-CycleConsoleHidden ('клик @'+$x+','+$y)
   # ОДНОГО ForceForeground МАЛО: IDE/терминал могут вернуть фокус себе через мгновение, и клик
   # уйдёт по чужому окну (так молча умер клик «УСТАНОВИТЬ» на странице игры).
   $h=[NAT]::Find(@('Steam'))
   if($h -ne [IntPtr]::Zero){ if(-not (Ensure-OnTop $h 'Steam')){ Log ('  ВНИМАНИЕ: клик @'+$x+','+$y+' уходит НЕ в Steam - окно не удержало передний план') } }
+  $own=Test-RectIsOwnConsole $x $y 8 8
+  if($own){ Log ('  клик @'+$x+','+$y+' отменён: под точкой МОЁ окно консоли ('+(Get-OwnerWindowAt $x $y)+')'); return }
   [NAT]::Click($x,$y)
 }
 # Перед ЛЮБЫМ пиксельным поиском/кликом в окне надо убедиться, что окно ДЕЙСТВИТЕЛЬНО наверху:
@@ -1125,6 +1192,9 @@ function Click-InSteam([int]$x,[int]$y){
 # Возвращает $true только когда GetForegroundWindow() реально равен нужному окну.
 function Ensure-OnTop($hwnd,[string]$what){
   if($null -eq $hwnd -or $hwnd -eq [IntPtr]::Zero){ return $false }
+  # 03.12: сначала убираем СВОЁ окно консоли - оно принадлежит нашему процессу, всплывает поверх
+  # Steam без смены foreground и подсовывает скану синий текст вместо кнопок Steam
+  Ensure-CycleConsoleHidden ('перед подъёмом Steam: '+$what)
   for($f=1;$f -le 6;$f++){
     [NAT]::TapKey(0x12)
     [void][NAT]::ForceForeground($hwnd)
@@ -1133,6 +1203,61 @@ function Ensure-OnTop($hwnd,[string]$what){
   }
   Log ('  ВНИМАНИЕ: окно «'+$what+'» НЕ стало передним — пиксели в его rect могут быть от другого окна')
   return $false
+}
+# ---------- СВОЁ ОКНО КОНСОЛИ (03.12) ----------
+# НАСТОЯЩАЯ ПРИЧИНА провала STEP5 в круге 2 (21:16-21:18). Скриншот
+# data\shots\20261203_211821_R2P1_FAIL.png: поверх страницы игры стоит СОБСТВЕННАЯ консоль цикла
+# (powershell.exe, elevated, 1244x873, левый верхний угол), а в её тексте - синяя гиперссылка
+# ровно 97x52 px. Скан нашёл её как «синюю кнопку диалога» @1007,465, Ensure-OnTop отрапортовал
+# «наверху=да» (Steam действительно передний), клик ушёл в СВОЮ консоль, установка не началась -
+# и так дважды, после чего блок был помечен «элемент страницы, а не кнопка диалога».
+# Почему «наверху=да», хотя консоль видна: окно консоли принадлежит тому же процессу, что и цикл,
+# и Windows разрешает ему всплывать БЕЗ смены foreground. Между сканом и кликом фокус не меняется,
+# поэтому GetForegroundWindow()=Steam ничего не гарантирует про перекрытие.
+# Лечение: пока цикл работает, своё окно консоли СВЁРНУТО (свёрнутое окно не рисует пиксели на
+# экране и не перехватывает клики). Перед сном/выходом цикл возвращает его как было.
+# ВНИМАНИЕ: сворачивать ТОЛЬКО когда у консоли нет пользовательского предка (см. Start-CycleConsoleHide):
+# если окно открыто из терминала оператора, оно общее с терминалом, и Windows свернёт и его.
+function Restore-CycleConsole{
+  if(-not $script:ConsoleHid){ return }
+  $script:ConsoleHid=$false
+  try{ [void][NAT]::ShowWindow([NAT]::Console(),9) }catch{}   # SW_RESTORE
+}
+function Ensure-CycleConsoleHidden([string]$where){
+  if(-not $script:HideConsole){ return }
+  if([NAT]::Console() -eq [IntPtr]::Zero){ return }
+  if([NAT]::ConsoleMinimized()){ $script:ConsoleHid=$true; return }
+  if(-not $script:ConsoleHid){ return }   # окно вернули не мы - не воюем, пусть решает оператор
+  try{ [void][NAT]::ShowWindow([NAT]::Console(),6) }            # SW_MINIMIZE
+  catch{ Log ('  не смог свернуть своё окно консоли ('+$where+'): '+$_.Exception.Message); return }
+  Start-Sleep -Milliseconds 150
+  if([NAT]::ConsoleMinimized()){ Log ('  свернул своё окно консоли ('+$where+'): иначе скан читает ЕГО пиксели вместо Steam') }
+  else { Log ('  окно консоли НЕ свернулось ('+$where+') — скан может поймать синий текст консоли') }
+}
+# Чьё окно владеет прямоугольником? Точка НАД акцентным блоком: у кнопки Steam там её же фон,
+# у гиперссылки в консоли - тоже консоль, но главное, что окно консоли всегда наше.
+function Test-RectIsOwnConsole([int]$x,[int]$y,[int]$w,[int]$ht){
+  $ch=[NAT]::Console()
+  if($ch -eq [IntPtr]::Zero){ return $false }
+  $probeY=$y-4
+  if($probeY -lt 0){ return $false }
+  $pt=[NAT]::WindowFromPoint((New-Object NAT+POINT(($x+[int]($w/2)),$probeY)))
+  if($pt -eq [IntPtr]::Zero){ return $false }
+  $root=[NAT]::GetAncestor($pt,2)     # GA_ROOT
+  if($root -eq [IntPtr]::Zero){ $root=$pt }
+  return ($root -eq $ch)
+}
+# Окно чужого процесса, которое РЕАЛЬНО перекрывает прямоугольник (окна вне процесса цикла).
+# Нужно как доказательство в лог: «кнопка есть, но её закрывает <окно>» — иначе спор неразрешим.
+function Get-OwnerWindowAt([int]$x,[int]$y){
+  $pt=[NAT]::WindowFromPoint((New-Object NAT+POINT($x,$y)))
+  if($pt -eq [IntPtr]::Zero){ return '' }
+  $root=[NAT]::GetAncestor($pt,2)
+  if($root -eq [IntPtr]::Zero){ $root=$pt }
+  $sb=New-Object System.Text.StringBuilder 512
+  [void][NAT]::GetClassName($root,$sb,512); $cls=$sb.ToString()
+  $t=[NAT]::Txt($root)
+  return ('окно «'+$t+'» класс '+$cls)
 }
 # ПУТЬ ПРОЦЕССА - САМАЯ ДОРАГАЯ И САМАЯ ОПАСНАЯ ОПЕРАЦИЯ ЦИКЛА. `$pr.Path` (MainModule) у занятого
 # процесса блокируется до ответа его лоадера, поэтому раньше каждый тик «жду 60 с» и каждый гейт по
@@ -1417,7 +1542,7 @@ function Dismiss-SteamDialogs([string]$where){
       Record-Foreign $w 'steam_dlg'
       Log ('  окно: «'+$w.title+'» class='+$w.class+' proc='+$w.proc+' (pid='+$w.pid+') size='+$w.w+'x'+$w.h+' rect='+$w.rect)
       if(-not (Ensure-OnTop $w.hwnd $w.title)){ Log '  диалог НЕ вышел на передний план — клик был бы потерян'; Add-SdgFail $w 'не вышел на передний план'; continue }
-      $b=Find-AccentButtonInRect $w.left $w.top $w.w $w.h $sdgWmin $sdgWmax $sdgMode
+      $b=Find-AccentButtonInRect $w.left $w.top $w.w $w.h $sdgWmin $sdgWmax $sdgMode 14 $w.hwnd
       $known=$false
       foreach($s in $sdgSizes){ if(@($s).Count -ge 2 -and $w.w -eq [int]$s[0] -and $w.h -eq [int]$s[1]){ $known=$true } }
       $cx=0; $cy=0; $how=''
@@ -2464,7 +2589,14 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
       $mbDl=[Math]::Round(([double]($snap.bytesDownloaded) / 1MB),1)
       $mbStage=[Math]::Round(([double]($snap.bytesStaged) / 1MB),1)
       $dlNote=if($snap.active){ 'идёт загрузка' } else { 'Steam не сообщает о загрузке' }
-      Log ('  STEP6: ждём установку appid='+$appid+' — прошло '+$elapsed+' с (лимит '+$timeoutSec+' с), '+$dlNote+', скачано '+$mbDl+' МБ, застейджено '+$mbStage+' МБ, StateFlags='+$flagsNow+', движение '+$quiet+' с назад'+(if($quiet -ge [Math]::Floor($InstallStallSec/2)){ ' — ВНИМАНИЕ: близко к сходу по тишине '+$InstallStallSec+' с' } else { '' }))
+      # 07.12: ВАЖНО — PowerShell 5.1 НЕ поддерживает инлайновый `if` как выражение внутри
+      # конкатенации строк ('a'+(if($x){'b'}else{'c'})). Такая строка парсится, но ПАДАЕТ В РАНТАЙМЕ
+      # («Имя "if" не распознано как имя командлета»), и это убивало Wait-Install через ~30 с после
+      # старта STEP6 — ровно на первом heartbeat. Из-за этого КАЖДАЯ установка считалась проваленной,
+      # круг удалял игру, следующий круг начинал качать её заново с нуля (Apex 1172470, 7 декабря).
+      $stallNote=''
+      if($quiet -ge [Math]::Floor($InstallStallSec/2)){ $stallNote=' — ВНИМАНИЕ: близко к сходу по тишине '+$InstallStallSec+' с' }
+      Log ('  STEP6: ждём установку appid='+$appid+' — прошло '+$elapsed+' с (лимит '+$timeoutSec+' с), '+$dlNote+', скачано '+$mbDl+' МБ, застейджено '+$mbStage+' МБ, StateFlags='+$flagsNow+', движение '+$quiet+' с назад'+$stallNote)
       $nextBeat=$nowB.AddSeconds($beatSec)
     }
     Start-Sleep -Seconds $PollSec
@@ -2829,7 +2961,7 @@ if ($ShotDlg) {
     # тому, что стоит сверху (IDE/терминал), и кнопка «не находится» — ровно как в живой проверке.
     Ensure-OnTop $w.hwnd $w.title | Out-Null
     Start-Sleep -Milliseconds 400
-    $b=Find-AccentButtonInRect $w.left $w.top $w.w $w.h $sdgWmin $sdgWmax $sdgMode
+    $b=Find-AccentButtonInRect $w.left $w.top $w.w $w.h $sdgWmin $sdgWmax $sdgMode 14 $w.hwnd
     $bt=if($b){'кнопка по цвету @'+$b.x+','+$b.y+' ('+$b.w+'x'+$b.h+')'}else{'кнопка по цвету НЕ найдена'}
     Log ('  «'+$w.title+'» class='+$w.class+' proc='+$w.proc+' pid='+$w.pid+' size='+$w.w+'x'+$w.h+' rect='+$w.rect+' -> '+$bt)
     try{
@@ -3001,7 +3133,7 @@ function Get-QueuedAppids([long]$fromLen,[int[]]$expect=@()){
 function Wait-InstallStart($before,[long]$logPos,[int[]]$expect,[int]$sec,[string]$tag){
   $new=@(); $fromLog=@(); $started=$false
   $dl=(Get-Date).AddSeconds($sec); $tick=0
-  $clicks=@{}; $notedSame=$false
+  $clicks=@{}; $notedSame=$false; $notedOwn=$false
   while((Get-Date) -lt $dl){
     # при чужом экране пиксельный клик по «диалогу» уходит в произвольный элемент страницы, поэтому
     # здесь СТОИМ и ждём (требование оператора), а после возврата разрешения отсчёт начинаем заново
@@ -3017,16 +3149,27 @@ function Wait-InstallStart($before,[long]$logPos,[int[]]$expect,[int]$sec,[strin
     if($b){
       $key=[string]$b.x+','+[string]$b.y
       $n=if($clicks.ContainsKey($key)){ [int]$clicks[$key] }else{ 0 }
+      # 03.12: ГЛАВНАЯ ПРОВЕРКА. Круг 2 (21:16:48 и 21:17:38) кликнул @1007,465 97x52 дважды и
+      # оба раза в ПУСТОТУ: под этой точкой была синяя гиперссылка в тексте СОБСТВЕННОЙ консоли
+      # цикла (см. data\shots\20261203_211821_R2P1_FAIL.png), а не кнопка Steam. Поэтому найденный
+      # блок проверяем: (1) принадлежит ли он НАШЕМУ окну консоли - тогда это не кнопка; (2) кто
+      # реально владеет точкой - если не Steam, клик уйдёт чужому окну.
+      if(Test-RectIsOwnConsole $b.x $b.y $b.w $b.h){
+        if(-not $notedOwn){ Log ('  блок @'+$key+' размером '+$b.w+'x'+$b.h+' - это МОЁ окно консоли, а не кнопка диалога: сворачиваю консоль и больше по нему не кликаю'); $notedOwn=$true }
+        Ensure-CycleConsoleHidden ('ожидание установки: '+$tag)
+      } else {
+      $owner=Get-OwnerWindowAt $b.x $b.y
       if($n -ge $DlgMaxSameClicks){
         if(-not $notedSame){
-          Log ('  блок @'+$key+' размером '+$b.w+'x'+$b.h+' бит уже '+$n+' раз, а реакции Steam нет — больше по нему НЕ кликаю: это элемент страницы, а не кнопка диалога')
+          Log ('  блок @'+$key+' размером '+$b.w+'x'+$b.h+' бит уже '+$n+' раз, а реакции Steam нет — больше по нему НЕ кликаю: это элемент страницы, а не кнопка диалога (под точкой: '+$owner+')')
           $notedSame=$true
         }
       } else {
         $clicks[$key]=$n+1
         $h=[NAT]::Find(@('Steam')); $onTopTxt=if(Ensure-OnTop $h 'Steam'){'да'}else{'НЕТ'}
         [NAT]::Click($b.x,$b.y)
-        Log ('  действие: диалог (подтверждение установки / EULA «Принять») — кликаю синюю кнопку @'+$b.x+','+$b.y+' размером '+$b.w+'x'+$b.h+' (наверху='+$onTopTxt+', клик '+($n+1)+' по этому месту)')
+        Log ('  действие: диалог (подтверждение установки / EULA «Принять») — кликаю синюю кнопку @'+$b.x+','+$b.y+' размером '+$b.w+'x'+$b.h+' (наверху='+$onTopTxt+', клик '+($n+1)+' по этому месту, под точкой: '+$owner+')')
+      }
       }
     } elseif(($tick % 5) -eq 0){
       Log '  жду: диалога ИЛИ очереди установки в content_log/нового манифеста...'
