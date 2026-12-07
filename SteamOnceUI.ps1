@@ -2504,6 +2504,26 @@ function Get-InstallProgressSnapshot([int]$appid){
   $signature=($parts -join '|')
   return @{ signature=$signature; active=$downloading; stateFlags=[string]$st.flags; fresh=$fresh; size=[int64]$st.size; bytesDownloaded=(Get-AcfScalar $raw 'BytesDownloaded'); bytesStaged=(Get-AcfScalar $raw 'BytesStaged') }
 }
+function Get-StagingBytes([int]$appid){
+  # 07.12: реальный объём уже закачанного = размер каталога steamapps\downloading\<appid>.
+  # Манифест до коммита держит СТАРЫЕ BytesDownloaded/BytesStaged, поэтому на 71-ГБ закачке
+  # heartbeat показывал замершие 971/1266 МБ и выглядел как «скачивание встало».
+  # Обход рекурсивный, но дешёвый: файлов в staging тысячи, а не миллионы, и это раз в 30 с.
+  $dl=Join-Path $steamApps 'downloading'
+  if(-not (Test-Path -LiteralPath $dl)){ return [int64]0 }
+  $cand=@([string]$appid)
+  foreach($o in @(Get-ProductAppids $appid)){ $cand+=[string]$o }
+  $sum=[int64]0
+  foreach($n in ($cand | Select-Object -Unique)){
+    $d=Join-Path $dl $n
+    if(-not (Test-Path -LiteralPath $d)){ continue }
+    try{
+      $s=(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+      if($s){ $sum+=[int64]$s }
+    }catch{}
+  }
+  return $sum
+}
 function Wait-Install([int]$appid,[int]$timeoutSec){
   $start=(Get-Date)
   $fromLen=if(Test-Path $contentLog){(Get-Item $contentLog).Length}else{0}
@@ -2589,6 +2609,16 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
       $mbDl=[Math]::Round(([double]($snap.bytesDownloaded) / 1MB),1)
       $mbStage=[Math]::Round(([double]($snap.bytesStaged) / 1MB),1)
       $dlNote=if($snap.active){ 'идёт загрузка' } else { 'Steam не сообщает о загрузке' }
+      # 07.12: манифест НЕ обновляет BytesDownloaded/BytesStaged до самого коммита, поэтому на
+      # большой закачке (Apex 71 ГБ) эти цифры замирали на 971/1266 МБ, хотя Steam качал 66 Мбит/с -
+      # оператор читал это как «скачивание встало». Реальный объём считаем по staging-каталогу,
+      # а целевой - по StageSize из того же манифеста (он пишется при старте загрузки).
+      $stgOnDisk=Get-StagingBytes $appid
+      $mbStgDisk=[Math]::Round(([double]$stgOnDisk / 1MB),1)
+      $stgTarget=[int64]0
+      try{ $stgTarget=[int64](Get-AcfScalar (Read-AcfText $appid) 'BytesToStage') }catch{}
+      $stgPct=''
+      if($stgTarget -gt 0){ $stgPct=' ('+[Math]::Round(100.0*$stgOnDisk/$stgTarget,1)+'% из '+[Math]::Round($stgTarget/1GB,1)+' ГБ)' }
       # 07.12: ВАЖНО — PowerShell 5.1 НЕ поддерживает инлайновый `if` как выражение внутри
       # конкатенации строк ('a'+(if($x){'b'}else{'c'})). Такая строка парсится, но ПАДАЕТ В РАНТАЙМЕ
       # («Имя "if" не распознано как имя командлета»), и это убивало Wait-Install через ~30 с после
@@ -2596,7 +2626,7 @@ function Wait-Install([int]$appid,[int]$timeoutSec){
       # круг удалял игру, следующий круг начинал качать её заново с нуля (Apex 1172470, 7 декабря).
       $stallNote=''
       if($quiet -ge [Math]::Floor($InstallStallSec/2)){ $stallNote=' — ВНИМАНИЕ: близко к сходу по тишине '+$InstallStallSec+' с' }
-      Log ('  STEP6: ждём установку appid='+$appid+' — прошло '+$elapsed+' с (лимит '+$timeoutSec+' с), '+$dlNote+', скачано '+$mbDl+' МБ, застейджено '+$mbStage+' МБ, StateFlags='+$flagsNow+', движение '+$quiet+' с назад'+$stallNote)
+      Log ('  STEP6: ждём установку appid='+$appid+' — прошло '+$elapsed+' с (лимит '+$timeoutSec+' с), '+$dlNote+', на диске в staging '+$mbStgDisk+' МБ'+$stgPct+' (манифест: скачано '+$mbDl+' МБ, застейджено '+$mbStage+' МБ - до коммита он не обновляется), StateFlags='+$flagsNow+', движение '+$quiet+' с назад'+$stallNote)
       $nextBeat=$nowB.AddSeconds($beatSec)
     }
     Start-Sleep -Seconds $PollSec
